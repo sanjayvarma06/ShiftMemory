@@ -65,6 +65,19 @@ class ComplaintWorkflowTests(unittest.TestCase):
                     self.assertNotIn(number, payload)
                     self.assertIn(f"{details} Call [phone removed].", payload)
 
+    def test_configured_keys_do_not_reach_outgoing_message_content(self):
+        values = {"GROQ_API_KEY": "synthetic-groq-credential", "HINDSIGHT_API_KEY": "synthetic-hindsight-credential"}
+        text = "Room 204 needs towels. " + " ".join(values.values())
+        self.groq_reply(room=204, category="cleaning", description=text)
+        with patch.dict(os.environ, values):
+            response = self.client.post("/complaint", json={"text": text})
+        self.assertEqual(response.status_code, 200)
+        for payload in (self.groq.call_args.kwargs["messages"][-1]["content"],
+                        self.retain.call_args.kwargs["content"]):
+            for secret in values.values():
+                self.assertNotIn(secret, payload)
+            self.assertIn("Room 204 needs towels.", payload)
+
     def test_partial_extraction_preserves_id_and_redacts_both_api_requests(self):
         for fields in ({"room": None, "category": "water", "description": "Cold water"},
                        {"room": 207, "category": "water", "description": None}):

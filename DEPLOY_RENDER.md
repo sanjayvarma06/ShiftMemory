@@ -1,10 +1,16 @@
-# Deploy Stage 1 to Render
+# Deploy the final demo to Render
 
-1. Sign in at [dashboard.render.com](https://dashboard.render.com), then choose **New +** > **Blueprint**.
-2. If asked, connect GitHub. Select the `sanjayvarma06/ShiftMemory` repository and click **Connect**.
-3. Keep the branch as `main` and the Blueprint Path as `render.yaml`.
-4. Review the single web service, then click **Deploy Blueprint** (it may be called **Apply**).
-5. Open the new service's **Environment** page. Add `GROQ_API_KEY` and `HINDSIGHT_API_KEY` from your local `.env`; do not paste them into GitHub or this file. Click **Save changes**.
-6. Wait until the service status is **Live**, then open its public URL. Open `<your Render URL>/health`; it should show `{"status":"ok"}`. The base URL shows the ShiftMemory Stage 1 page.
+Use a separate Free web service for the final branch. Keep the reviewed commit on `stage2` and leave the Stage 1 service running throughout verification.
 
-The three non-secret settings (`GROQ_MODEL`, `HINDSIGHT_BASE_URL`, and `BANK_ID`) are already defined in `render.yaml`.
+The clean delivery bank for this handover is `shiftmemory-final-541eb403`. It is already seeded and has no room 304 rehearsal history. Create a separate fresh bank for a hosted verification run that starts with room 304 empty, using the steps in [README.md](README.md).
+
+1. In the [Render Dashboard](https://dashboard.render.com), choose **New → Blueprint** and connect `sanjayvarma06/ShiftMemory`.
+2. Choose branch `stage2`, leave the Blueprint path as `render.yaml` and confirm it proposes a service named `shiftmemory-final`. If the name is already taken in your workspace, create an independent **Web Service** with its own name and the settings below.
+3. Enter `BANK_ID`, `GROQ_API_KEY` and `HINDSIGHT_API_KEY` when prompted. Use the freshly seeded final demo bank from the delivery notes. Keep the keys in Render's Environment section.
+4. Choose **Deploy Blueprint**. Check the service's **Events** for the approved commit and wait for **Live**. The service should track `stage2` with automatic deploys off.
+5. Open the service URL and `/health`. Verify room 204's existing Hindsight evidence and both recommendation modes. Run the two demo workflows from the README on the new service with fictional data only.
+6. Use a rehearsal bank for hosted verification that writes room 304 outcomes. Before handing the service to judges, set `BANK_ID` back to the untouched final bank and restore SQLite with **Reset demo**. Confirm that room 304 has no history before the live demonstration.
+
+If creating the web service manually, use **Python 3**, the **Free** plan, branch `stage2`, build command `pip install -r requirements.txt`, and start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Set the health check path to `/health`, turn automatic deploys off, and copy the environment variable names from [README.md](README.md).
+
+The Free plan uses temporary disk storage. An instance replacement can erase local activity, and startup then recreates the SQLite fixture. Hindsight is a separate cloud store and keeps its bank. See [Render's FastAPI guide](https://render.com/docs/deploy-fastapi), [Blueprint reference](https://render.com/docs/blueprint-spec), and [Free plan limitations](https://render.com/docs/free).

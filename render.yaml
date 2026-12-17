@@ -1,7 +1,9 @@
 services:
   - type: web
-    name: shiftmemory
+    name: shiftmemory-final
     runtime: python
+    plan: free
+    autoDeployTrigger: "off"
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
@@ -15,4 +17,4 @@ services:
       - key: HINDSIGHT_BASE_URL
         value: https://api.hindsight.ai
       - key: BANK_ID
-        value: shiftmemory-demo
+        sync: false

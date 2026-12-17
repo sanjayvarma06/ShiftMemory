@@ -26,6 +26,7 @@
       <label>Shift <select id="shift"><option>Morning</option><option>Evening</option><option>Night</option></select></label>
       <label><input id="memoryOn" type="checkbox" checked> Memory ON</label>
       <p id="memoryProgress" role="status"></p>
+      <button id="resetDemo" type="button">Reset demo</button>
       <section>
         <h2>Log a complaint</h2>
         <textarea id="complaint" rows="4" placeholder="Room 204 AC not cooling, promised a fix in 2 hours" style="width:100%"></textarea>
@@ -373,6 +374,29 @@
         for (const id of ['guestId', 'guestQuery', 'noteText']) field(id).disabled = !memoryOn();
         if (memoryOn() && selectedGuest()) loadGuest();
         loadBriefing();
+      });
+
+      field('resetDemo').addEventListener('click', async () => {
+        if (!window.confirm('Restore the sample SQLite data? New local complaints, outcomes and staff notes will be removed. Hindsight memories will remain.')) return;
+        field('result').textContent = 'Resetting SQLite demo…';
+        try {
+          await send('/reset', 'POST', {confirm: true});
+          tracking++;
+          modeVersion++;
+          fallbackId = null;
+          field('fallback').hidden = true;
+          field('complaintId').value = '';
+          field('guestId').replaceChildren(new Option('Select a guest', ''));
+          field('guestHistory').replaceChildren();
+          field('evidence').replaceChildren();
+          field('memoryProgress').textContent = '';
+          field('result').textContent = 'SQLite demo data restored. Hindsight memories were kept.';
+          await loadBriefing();
+          field('roomGrid').replaceChildren();
+          await loadRooms();
+        } catch (error) {
+          field('result').textContent = error.message;
+        }
       });
 
       async function loadRooms() {

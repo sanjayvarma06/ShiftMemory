@@ -14,7 +14,7 @@ from app.sample_data import GUEST_DETAILS, HISTORY, OPEN_TASKS, ROOMS
 SEED_VERSION = "stage2-v1"
 
 
-def seed_sqlite(*, only_if_empty: bool = False):
+def seed_sqlite(*, only_if_empty: bool = False, reset: bool = False):
     """Add the complete fixture once, filling gaps in the earlier partial seed."""
     initialise()
     with closing(connect()) as conn, conn:
@@ -34,6 +34,13 @@ def seed_sqlite(*, only_if_empty: bool = False):
             bank_id TEXT NOT NULL, version TEXT NOT NULL,
             PRIMARY KEY (bank_id, version)
         )""")
+        names = sorted({row[2] for row in HISTORY} | {row[1] for row in OPEN_TASKS})
+        if reset:
+            # Preserve IDs for fixture guests already referenced by cloud memories.
+            for table in ("staff_notes", "outcomes", "complaints", "tasks", "rooms", "sample_seed"):
+                conn.execute(f"DELETE FROM {table}")
+            guest_slots = ",".join("?" for _ in names)
+            conn.execute(f"DELETE FROM guests WHERE name NOT IN ({guest_slots})", names)
         previous = conn.execute(
             "SELECT seeded_at FROM sample_seed WHERE version=?", (SEED_VERSION,)
         ).fetchone()
@@ -43,7 +50,6 @@ def seed_sqlite(*, only_if_empty: bool = False):
         now = datetime.now().replace(microsecond=0)
         conn.executemany("INSERT OR IGNORE INTO rooms VALUES (?,?,?,?,?,?,?,?)", ROOMS)
         details = {name: (pref, needs, note) for name, pref, needs, note in GUEST_DETAILS}
-        names = sorted({row[2] for row in HISTORY} | {row[1] for row in OPEN_TASKS})
         used_phones = {row["phone"] for row in conn.execute("SELECT phone FROM guests")}
         phone_number = 1
         guest_ids = {}
@@ -51,10 +57,10 @@ def seed_sqlite(*, only_if_empty: bool = False):
             row = conn.execute("SELECT id FROM guests WHERE name=?", (name,)).fetchone()
             if row:
                 guest_ids[name] = row["id"]
-                if name in details:
+                if reset or name in details:
                     conn.execute(
                         "UPDATE guests SET preferences=?,needs=?,note=? WHERE id=?",
-                        (*details[name], row["id"]),
+                        (*details.get(name, ("", "", "")), row["id"]),
                     )
                 continue
             while f"90000{phone_number:05d}" in used_phones:

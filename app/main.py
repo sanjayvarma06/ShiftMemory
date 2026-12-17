@@ -4,8 +4,9 @@ from pathlib import Path
 from contextlib import closing
 from datetime import datetime
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -19,14 +20,40 @@ from .schemas import ComplaintDetails, ComplaintInput, OutcomeInput
 from .llm import extract_complaint
 from .memory import store_event
 from .intelligence import recorded_faults, room_history, router
+from .rate_limit import RateLimit
 from seed import seed_sqlite
 
 app.include_router(router)
+rate_limit = RateLimit()
+METERED = {"/complaint", "/outcome", "/note", "/ask", "/recommend-room", "/reset"}
+
+
+@app.middleware("http")
+async def limit_api_requests(request: Request, call_next):
+    path = request.url.path
+    metered = (path in METERED or path.startswith(("/complaint/", "/memory-status/"))
+               or (path == "/guests" and "guest_id" in request.query_params))
+    if metered and not rate_limit.allow(request.client.host if request.client else "unknown"):
+        return JSONResponse({"detail": "Too many requests. Wait a minute and try again."},
+                            status_code=429, headers={"Retry-After": "60"})
+    return await call_next(request)
 
 
 @app.on_event("startup")
 def startup() -> None:
     seed_sqlite(only_if_empty=True)
+
+
+class ResetRequest(BaseModel):
+    confirm: bool = False
+
+
+@app.post("/reset")
+def reset_demo(item: ResetRequest) -> dict:
+    if not item.confirm:
+        raise HTTPException(400, "Confirm that the SQLite demo data may be reset.")
+    seed_sqlite(reset=True)
+    return {"reset": True, "memory_changed": False}
 
 
 def retain_complaint(row, staff_name, guest_name=None):

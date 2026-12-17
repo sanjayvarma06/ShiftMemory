@@ -1,10 +1,11 @@
 """SQLite storage for exact ShiftMemory operational facts."""
 from __future__ import annotations
 import sqlite3
+import os
 from contextlib import closing
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parents[1] / "shiftmemory.db"
+DB_PATH = Path(os.environ.get("SHIFTMEMORY_DB_PATH", Path(__file__).resolve().parents[1] / "shiftmemory.db"))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guests(id INTEGER PRIMARY KEY, name TEXT UNIQUE, phone TEXT UNIQUE, preferences TEXT DEFAULT '', needs TEXT DEFAULT '', note TEXT DEFAULT '');

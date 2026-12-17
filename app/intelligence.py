@@ -194,6 +194,11 @@ def room_history(room, category=None, guest_id=None, current_id=None):
                   if unsuccessful else "Review the latest attempt and verify the outcome with staff.")
     else:
         answer = "No previous action is recorded. Check the current condition and record any work performed."
+    if not conflicting and not resolution and any(
+        state["warning"] and any(attempt["action_type"] == "repair" for attempt in state["failed_attempts"])
+        for state in states
+    ):
+        answer += " Call a technician and share the unsuccessful repair attempts below."
     query = f"Room {room} {category or ''} complaints, what repair actions were tried and how did they turn out?"
     memory = recall_evidence(query, rooms=(room,), category=category)
     if not attempts and not conflicting and memory["memories"]:
