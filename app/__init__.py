@@ -1,0 +1,1 @@
+"""ShiftMemory application package."""
