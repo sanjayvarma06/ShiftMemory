@@ -12,6 +12,13 @@ CREATE TABLE IF NOT EXISTS rooms(number INTEGER PRIMARY KEY, floor INTEGER, room
 CREATE TABLE IF NOT EXISTS complaints(id INTEGER PRIMARY KEY, room INTEGER, guest_id INTEGER, category TEXT, description TEXT, promise TEXT, deadline TEXT, status TEXT DEFAULT 'open', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS outcomes(id INTEGER PRIMARY KEY, complaint_id INTEGER, action TEXT, action_type TEXT, result TEXT, staff_name TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY, room INTEGER, guest_id INTEGER, description TEXT, deadline TEXT, status TEXT DEFAULT 'open');
+CREATE TABLE IF NOT EXISTS staff_notes(
+    id INTEGER PRIMARY KEY,
+    guest_id INTEGER NOT NULL REFERENCES guests(id),
+    text TEXT NOT NULL,
+    staff_name TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 def connect() -> sqlite3.Connection:

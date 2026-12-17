@@ -1,0 +1,264 @@
+"""Stage 3 read and note routes built on the existing SQLite and Hindsight data."""
+from contextlib import closing
+from datetime import datetime
+import re
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field, StringConstraints
+from typing import Annotated, Literal
+
+from .briefing import group_briefing
+from .database import connect
+from .memory import recall_evidence, reflect_pattern, store_event
+from .recommendations import rank_rooms
+from .rules import CONFIRMED, fault_states
+
+router = APIRouter()
+OFF = {"memory_status": "off", "memories": []}
+ISSUES = {
+    "ac": r"\bac\b|air condition|cooling|dripping",
+    "wifi": r"wi[- ]?fi|internet|router",
+    "water": r"water|geyser|shower",
+    "cleaning": r"cleaning|towels|bedsheet",
+    "noise": r"noise|loud",
+}
+
+class RoomRequest(BaseModel):
+    text: str = Field(default="", max_length=600)
+    guest_id: int | None = None
+    memory_on: bool = True
+
+class AskRequest(RoomRequest):
+    intent: Literal["pending", "room", "guest", "repeat", "recommend", "why"] | None = None
+    room: int | None = None
+
+class NoteRequest(BaseModel):
+    guest_id: int
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=1000)]
+    staff_name: str = Field(default="Reception", max_length=120)
+    memory_on: bool = True
+
+
+def load_history(room=None, guest_id=None, category=None, exclude=None):
+    conditions = ["status <> 'needs_details'"]
+    params = []
+    for field, value in (("room", room), ("guest_id", guest_id), ("category", category)):
+        if value is not None:
+            conditions.append(f"{field}=?")
+            params.append(value)
+    if exclude is not None:
+        conditions.append("id<>?")
+        params.append(exclude)
+    filters = " AND ".join(conditions)
+    with closing(connect()) as conn:
+        complaints = [dict(row) for row in conn.execute(
+            f"SELECT * FROM complaints WHERE {filters} ORDER BY created_at DESC,id DESC", params
+        )]
+        outcomes = [dict(row) for row in conn.execute(
+            f"""SELECT o.* FROM outcomes o JOIN (
+                    SELECT id FROM complaints WHERE {filters}
+                 ) c ON c.id=o.complaint_id ORDER BY o.created_at DESC,o.id DESC""", params
+        )]
+    return complaints, outcomes
+
+
+def recorded_faults():
+    return fault_states(*load_history())
+
+
+def guest_by_id(guest_id):
+    with closing(connect()) as conn:
+        row = conn.execute("SELECT id,name,preferences,needs,note FROM guests WHERE id=?", (guest_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Guest not found")
+    return dict(row)
+
+
+def guest_history(guest_id):
+    guest = guest_by_id(guest_id)
+    complaints, outcomes = load_history(guest_id=guest_id)
+    with closing(connect()) as conn:
+        notes = [dict(row) for row in conn.execute(
+            "SELECT text,staff_name,created_at FROM staff_notes WHERE guest_id=? ORDER BY id DESC",
+            (guest_id,),
+        )]
+    return {"guest": guest, "complaints": complaints, "outcomes": outcomes, "notes": notes,
+            **recall_evidence(f"Guest ID {guest_id}: previous complaints, preferences and staff notes.",
+                              guest_id=guest_id)}
+
+
+@router.get("/guests")
+def guests(q: str = Query(default="", max_length=120), guest_id: int | None = None, memory_on: bool = True):
+    if not memory_on:
+        return {"guests": [], **OFF}
+    if guest_id is not None:
+        return guest_history(guest_id)
+    if not q.strip():
+        return {"guests": []}
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            """SELECT id,name FROM guests WHERE instr(lower(name),lower(?)) > 0
+               OR instr(replace(phone,' ',''),replace(?,' ','')) > 0 ORDER BY name LIMIT 30""",
+            (q.strip(), q.strip()),
+        )
+        return {"guests": [dict(row) for row in rows]}
+
+
+@router.post("/note")
+def add_note(item: NoteRequest):
+    guest_by_id(item.guest_id)
+    with closing(connect()) as conn, conn:
+        note_id = conn.execute(
+            "INSERT INTO staff_notes(guest_id,text,staff_name) VALUES (?,?,?)",
+            (item.guest_id, item.text, item.staff_name),
+        ).lastrowid
+    memory = store_event(
+        f"Guest ID {item.guest_id}: staff note by {item.staff_name}: {item.text}"
+    ) if item.memory_on else {}
+    return {"saved": True, "note_id": note_id, **memory}
+
+
+@router.get("/rooms")
+def rooms():
+    with closing(connect()) as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM rooms ORDER BY number")]
+
+
+@router.get("/memory-status/{receipt}")
+def memory_status(receipt: str, memory_on: bool = True):
+    if not memory_on:
+        return OFF
+    if not re.fullmatch(r"[0-9a-f]{32}", receipt):
+        raise HTTPException(404, "Unknown memory receipt")
+    result = recall_evidence("Hotel complaint, repair attempt and outcome, or guest staff note.",
+                             receipt=receipt)
+    return {"memory_status": "saving" if result["memory_status"] == "no_history" else result["memory_status"],
+            "memory_error": result.get("memory_error")}
+
+
+@router.post("/recommend-room")
+def recommend(item: RoomRequest):
+    guest = guest_by_id(item.guest_id) if item.memory_on and item.guest_id is not None else None
+    request = item.text
+    if guest:
+        request += f" {guest['preferences']} {guest['needs']}"
+    states = recorded_faults() if item.memory_on else []
+    result = rank_rooms(rooms(), request, states)
+    if not item.memory_on:
+        return {**result, **OFF}
+    candidates = [row["room"] for row in result["recommendations"]]
+    excluded = [row["room"] for row in result["rejected"] if row["evidence"]]
+    relevant = tuple(dict.fromkeys(candidates + excluded))
+    scope = ", ".join(f"room {room}" for room in relevant)
+    query = f"Room recommendations for {request}. Recent hotel faults and repairs for {scope}."
+    if guest:
+        query += f" Guest ID {guest['id']} preferences."
+    memory = recall_evidence(query, rooms=relevant) if relevant else {"memories": [], "memory_status": "no_history"}
+    if guest:
+        preferences = recall_evidence(
+            f"Guest ID {guest['id']} preferences, accessibility and past room experiences.",
+            guest_id=guest["id"],
+        )
+        memory["memories"] += preferences["memories"]
+        if preferences["memory_status"] == "failed":
+            memory.update(memory_status="failed", memory_error=preferences["memory_error"])
+        elif memory["memories"] and memory["memory_status"] != "failed":
+            memory["memory_status"] = "ready"
+    return {**result, **memory}
+
+
+def room_history(room, category=None, guest_id=None, exclude=None):
+    complaints, outcomes = load_history(room=room, category=category, exclude=exclude)
+    states = fault_states(complaints, outcomes)
+    conflicting = [row for row in outcomes if row["result"].casefold() == "conflicting"]
+    # Keep each conflicting source record verbatim, including both accounts in a combined note.
+    attempts = [row for row in outcomes if row["result"].casefold() != "conflicting"]
+    resolution = next((state["resolution"] for state in states if state["resolution"]), None)
+    candidates = [row for row in attempts if row["result"].casefold() in CONFIRMED]
+    if conflicting:
+        answer = "The records conflict. Read both accounts and verify the current condition with staff."
+    elif resolution:
+        answer = f"Confirmed repair: {resolution['action']}. No return of the fault is recorded."
+    elif candidates:
+        answer = f"An earlier action was recorded as worked: {candidates[0]['action']}. Verify whether it lasted."
+    elif attempts:
+        unsuccessful = next((row for row in attempts if row["result"].casefold() in {
+            "failed", "worked, did not last", "did not last",
+        }), None)
+        answer = (f"Avoid repeating this unsuccessful action on its own: {unsuccessful['action']}."
+                  if unsuccessful else "Review the latest attempt and verify the outcome with staff.")
+    else:
+        answer = "No previous action is recorded. Check the current condition and record any work performed."
+    query = f"Room {room} {category or ''} complaints, what repair actions were tried and how did they turn out?"
+    memory = recall_evidence(query, rooms=(room,), category=category)
+    if not attempts and not conflicting and memory["memories"]:
+        answer = "SQLite has no previous action for this issue. Check the recalled Hindsight records below."
+    if guest_id is not None:
+        guest_memory = recall_evidence(f"Guest ID {guest_id}: room {room} {category or ''} complaint history.",
+                                       guest_id=guest_id)
+        memory["memories"] += guest_memory["memories"]
+        if guest_memory["memory_status"] == "failed":
+            memory.update(memory_status="failed", memory_error=guest_memory["memory_error"])
+        elif memory["memories"] and memory["memory_status"] != "failed":
+            memory["memory_status"] = "ready"
+    return {"answer": answer, "room": room, "complaints": complaints, "outcomes": outcomes,
+            "faults": states, "conflicts": conflicting, **memory}
+
+
+def pending():
+    with closing(connect()) as conn:
+        items = [dict(row) for row in conn.execute("SELECT *, 'task' kind FROM tasks")]
+        items.extend(dict(row) for row in conn.execute("SELECT *, 'complaint' kind FROM complaints"))
+    return group_briefing(items, datetime.now())
+
+
+@router.post("/ask")
+def ask(item: AskRequest):
+    text = item.text.casefold()
+    room_match = re.search(r"\b(?:room\s*)?(\d{3})\b", text)
+    room = item.room or (int(room_match[1]) if room_match else None)
+    category = next((key for key, pattern in ISSUES.items() if re.search(pattern, text)), None)
+    pattern = any(word in text for word in ("recurr", "repeat", "pattern", "why"))
+    intent = item.intent
+    if intent is None:
+        if any(word in text for word in ("recommend", "suggest", "wheelchair", "quiet room")):
+            intent = "recommend"
+        elif room is not None:
+            intent = "room"
+        elif any(word in text for word in ("pending", "overdue", "brief")):
+            intent = "pending"
+        elif pattern:
+            intent = "repeat"
+        elif item.guest_id is not None:
+            intent = "guest"
+    if intent in ("recommend", "why"):
+        result = recommend(item)
+        return {"answer": "The evidence and reasons for each room are listed below.", **result}
+    if not item.memory_on:
+        room_details = next((row for row in rooms() if row["number"] == room), None) if room else None
+        return {"answer": "Memory is off. Only current room details are shown.", "room_details": room_details, **OFF}
+    if intent == "guest":
+        if item.guest_id is None:
+            return {"answer": "Choose a guest in Guest history first."}
+        return {"answer": "Saved preferences, notes, and complaint history are shown below.",
+                **guest_history(item.guest_id)}
+    if intent == "room" and room is not None:
+        result = room_history(room, category, item.guest_id)
+        if pattern and result["memories"] and not result["conflicts"]:
+            result.update(reflect_pattern(f"Explain the pattern of {category or 'faults'} in room {room}.",
+                                          result["memories"]))
+        return result
+    if intent in ("pending", "repeat"):
+        warnings = [state for state in recorded_faults() if state["warning"]]
+        scope = tuple(sorted({state["room"] for state in warnings}))
+        query = "Recurring hotel faults and failed repairs in " + ", ".join(f"room {n}" for n in scope)
+        memory = recall_evidence(query, rooms=scope) if scope else {"memories": [], "memory_status": "no_history"}
+        result = {"answer": "Current work and repeat-fault warnings are shown below." if intent == "pending"
+                  else ("Repeat-fault warnings and their evidence are shown below." if warnings
+                        else "No repeat faults meet the threshold."), "faults": warnings, **memory}
+        if intent == "pending":
+            result["briefing"] = pending()
+        elif memory["memories"]:
+            result.update(reflect_pattern(query, memory["memories"]))
+        return result
+    return {"answer": "Enter a room number, select a guest, or use a quick question."}

@@ -6,18 +6,26 @@
     <title>ShiftMemory</title>
     <style>
       body { background: #0f172a; color: #e2e8f0; font-family: system-ui, sans-serif; margin: 0; }
-      main { max-width: 700px; margin: 14vh auto; padding: 32px; }
+      main { max-width: 1000px; margin: 0 auto; padding: 24px; }
       h1 { color: #5eead4; font-size: clamp(2.5rem, 9vw, 5rem); margin-bottom: .2em; }
       p { font-size: 1.2rem; line-height: 1.6; }
       .tag { color: #0f172a; background: #5eead4; border-radius: 999px; display: inline-block; font-weight: 700; padding: 6px 12px; }
+      section { background: #1e293b; border-radius: 12px; padding: 18px; margin: 16px 0; }
+      input, textarea, select, button { padding: 8px; margin: 4px; font: inherit; }
+      button { cursor: pointer; }
+      .room-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
+      .room-grid button { text-align: left; }
+      pre { white-space: pre-wrap; }
     </style>
   </head>
   <body>
     <main>
-      <span class="tag">Stage 1</span>
       <h1>ShiftMemory</h1>
       <p>Hotel shift handovers that remember what happened, what was tried, and what needs attention next.</p>
-      <p>The foundation is running. The full receptionist workflow arrives in later stages.</p>
+      <label>Staff <input id="staffName" value="Reception" maxlength="120"></label>
+      <label>Shift <select id="shift"><option>Morning</option><option>Evening</option><option>Night</option></select></label>
+      <label><input id="memoryOn" type="checkbox" checked> Memory ON</label>
+      <p id="memoryProgress" role="status"></p>
       <section>
         <h2>Log a complaint</h2>
         <textarea id="complaint" rows="4" placeholder="Room 204 AC not cooling, promised a fix in 2 hours" style="width:100%"></textarea>
@@ -44,9 +52,49 @@
         <h2>Record outcome</h2>
         <input id="complaintId" placeholder="Complaint ID"><input id="action" placeholder="Action"><select id="actionType"><option>repair</option><option>workaround</option><option>service</option></select><input id="outcome" placeholder="Result"><button onclick="saveOutcome()">Save outcome</button>
       </section>
+      <section>
+        <h2>Guest history</h2>
+        <form id="guestSearch">
+          <label>Name or phone <input id="guestQuery" maxlength="120" required></label>
+          <button>Search</button>
+        </form>
+        <label>Guest <select id="guestId"><option value="">Select a guest</option></select></label>
+        <form id="noteForm"><label>Staff note <textarea id="noteText" required maxlength="1000"></textarea></label>
+          <button>Save note</button></form>
+        <div id="guestHistory" aria-live="polite"></div>
+      </section>
+      <section>
+        <h2>Room suggestions</h2>
+        <form id="recommendForm">
+          <label>Room request <input id="roomRequest" placeholder="Quiet, high-floor, away from lift" maxlength="600"></label>
+          <button>Suggest rooms</button>
+        </form>
+        <div id="roomGrid" class="room-grid"></div>
+      </section>
+      <section>
+        <h2>Ask about the shift</h2>
+        <form id="askForm">
+          <label>Question <input id="askText" maxlength="600" placeholder="What happened in room 304?"></label>
+          <label>Room <input id="askRoom" type="number" min="1"></label>
+          <button>Ask</button>
+        </form>
+        <div id="quickQuestions">
+          <button data-intent="pending">Pending tasks</button>
+          <button data-intent="room">Room history</button>
+          <button data-intent="guest">Guest preferences</button>
+          <button data-intent="repeat">Repeat faults</button>
+          <button data-intent="recommend">Recommend a room</button>
+          <button data-intent="why">Why this room?</button>
+        </div>
+        <h3>Why this advice?</h3>
+        <div id="evidence" aria-live="polite"></div>
+      </section>
     </main>
     <script>
       const field = id => document.getElementById(id);
+      const memoryOn = () => field('memoryOn').checked;
+      const staffName = () => field('staffName').value || 'Reception';
+      const selectedGuest = () => Number(field('guestId').value) || null;
       let fallbackId = null;
 
       async function send(url, method, data) {
@@ -61,9 +109,11 @@
       }
 
       async function saveComplaint() {
+        field('result').textContent = 'Saving complaint…';
         try {
           const text = field('complaint').value;
-          const data = await send('/complaint', 'POST', {text});
+          const enabled = memoryOn();
+          const data = await send('/complaint', 'POST', {text, memory_on: enabled, staff_name: staffName()});
           field('result').textContent = data.memory_message || data.message ||
             (data.needs_fallback_form ? 'Complaint saved. Complete the missing details below.' : 'Complaint saved.');
           fallbackId = data.needs_fallback_form ? data.complaint_id : null;
@@ -74,6 +124,8 @@
             field('fallbackDescription').value = data.extracted?.description || text;
           } else {
             field('complaintId').value = data.complaint_id;
+            if (enabled && memoryOn() && data.advice) renderAnswer(field('evidence'), data.advice);
+            trackMemory(data);
           }
           await loadBriefing();
         } catch (error) {
@@ -83,16 +135,19 @@
 
       field('fallback').addEventListener('submit', async event => {
         event.preventDefault();
+        field('result').textContent = 'Completing complaint…';
         try {
           const data = await send('/complaint/' + fallbackId, 'PATCH', {
             room: Number(field('fallbackRoom').value),
             category: field('fallbackCategory').value,
-            description: field('fallbackDescription').value
+            description: field('fallbackDescription').value,
+            staff_name: staffName(), memory_on: memoryOn()
           });
           field('result').textContent = data.memory_message || 'Complaint completed.';
           field('complaintId').value = data.complaint_id;
           field('fallback').hidden = true;
           fallbackId = null;
+          trackMemory(data);
           await loadBriefing();
         } catch (error) {
           field('result').textContent = error.message;
@@ -100,12 +155,15 @@
       });
 
       async function saveOutcome() {
+        field('result').textContent = 'Saving outcome…';
         try {
           const data = await send('/outcome', 'POST', {
             complaint_id: Number(field('complaintId').value), action: field('action').value,
-            action_type: field('actionType').value, result: field('outcome').value
+            action_type: field('actionType').value, result: field('outcome').value,
+            staff_name: staffName(), memory_on: memoryOn()
           });
           field('result').textContent = data.memory_message || 'Outcome saved.';
+          trackMemory(data);
           await loadBriefing();
         } catch (error) {
           field('result').textContent = error.message;
@@ -115,7 +173,7 @@
       async function loadBriefing() {
         const container = field('briefing');
         try {
-          const response = await fetch('/briefing');
+          const response = await fetch('/briefing?include_faults=true&memory_on=' + memoryOn());
           if (!response.ok) throw new Error('Could not load the shift briefing.');
           const data = await response.json();
           container.replaceChildren();
@@ -130,11 +188,210 @@
               container.append(line);
             }
           }
+          if (memoryOn() && data.repeat_faults?.length) {
+            addLine(container, 'Repeat faults', 'h3');
+            data.repeat_faults.forEach(fault => renderFault(container, fault));
+          }
         } catch (error) {
           container.textContent = error.message;
         }
       }
+
+      function addLine(container, text, tag = 'p') {
+        const line = document.createElement(tag);
+        line.textContent = text;
+        container.append(line);
+      }
+
+      function renderFault(container, fault) {
+        addLine(container, `Room ${fault.room} · ${fault.category} · ${fault.complaints.length} complaints, ${fault.failed_attempts.length} unsuccessful attempts`, 'h4');
+        fault.complaints.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.description}`));
+        fault.failed_attempts.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.action} — ${item.assessment}`));
+      }
+
+      function renderAnswer(container, data) {
+        container.replaceChildren();
+        if (data.answer) addLine(container, data.answer);
+        if (data.memory_error) addLine(container, data.memory_error);
+        if (data.memory_status === 'no_history') addLine(container, 'Hindsight returned no matching history.');
+        if (data.reflection) addLine(container, 'Hindsight interpretation: ' + data.reflection);
+        if (data.reflection_error || data.reflection_notice) addLine(container, data.reflection_error || data.reflection_notice);
+        if (data.room_details) addLine(container, `Room ${data.room_details.number} · ${data.room_details.status} · ${data.room_details.description}`);
+        if (data.guest) {
+          addLine(container, data.guest.name, 'h4');
+          addLine(container, `Preferences: ${data.guest.preferences || 'None recorded'} · Needs: ${data.guest.needs || 'None recorded'}`);
+          if (data.guest.note) addLine(container, data.guest.note);
+        }
+        if (data.briefing) {
+          Object.entries(data.briefing).forEach(([group, items]) => {
+            addLine(container, group.replace('_', ' '), 'h4');
+            items.forEach(item => addLine(container, `Room ${item.room ?? 'unassigned'} · ${item.description}`));
+          });
+        }
+        (data.notes || []).forEach(note => addLine(container, `${note.created_at} · ${note.staff_name}: ${note.text}`));
+        (data.complaints || []).forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · Room ${item.room} · ${item.description}`));
+        (data.outcomes || []).forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.action} — ${item.result}`));
+        (data.faults || []).filter(fault => fault.warning).forEach(fault => renderFault(container, fault));
+        if (data.recommendations) {
+          if (!data.recommendations.length) addLine(container, 'No vacant room meets these requirements.');
+          data.recommendations.forEach(item => {
+            const history = item.history === 'unavailable' && memoryOn() ? ' · No fault history recorded' : '';
+            addLine(container, `Room ${item.room}: ${item.reason} · ${item.description}${history}`);
+            item.evidence.forEach(fault => renderFault(container, fault));
+          });
+          const declined = document.createElement('details');
+          addLine(declined, 'Rejected alternatives', 'summary');
+          data.rejected.forEach(item => {
+            addLine(declined, `Room ${item.room}: ${item.reason}`);
+            item.evidence.forEach(fault => renderFault(declined, fault));
+          });
+          container.append(declined);
+        }
+        if (data.memories?.length) addLine(container, 'Recalled from Hindsight', 'h4');
+        (data.memories || []).forEach(memory => addLine(container, memory));
+      }
+
+      let tracking = 0;
+      async function trackMemory(data) {
+        const status = field('memoryProgress');
+        const run = ++tracking;
+        if (!memoryOn() || !data.memory_receipt) {
+          status.textContent = data.memory_message || '';
+          return;
+        }
+        status.textContent = 'Saving to memory. Checking when it becomes recallable…';
+        const start = Date.now();
+        try {
+          for (let attempt = 0; attempt < 10; attempt++) {
+            if (run !== tracking || !memoryOn()) return;
+            const response = await fetch('/memory-status/' + data.memory_receipt);
+            if (!response.ok) throw new Error('Could not check memory status.');
+            const update = await response.json();
+            if (run !== tracking || !memoryOn()) return;
+            if (update.memory_status === 'ready') {
+              status.textContent = `Memory is recallable after ${((Date.now() - start) / 1000).toFixed(1)} s of checking.`;
+              return;
+            }
+            if (update.memory_status === 'failed') {
+              status.textContent = update.memory_error;
+              return;
+            }
+            await new Promise(resolve => setTimeout(resolve, 3000));
+          }
+          status.textContent = 'SQLite is saved. Hindsight has not returned this memory yet.';
+        } catch (error) {
+          if (run === tracking) status.textContent = error.message;
+        }
+      }
+
+      let modeVersion = 0;
+      async function loadGuest() {
+        const container = field('guestHistory');
+        const id = selectedGuest();
+        if (!id || !memoryOn()) return container.replaceChildren();
+        const version = modeVersion;
+        container.textContent = 'Loading guest history…';
+        try {
+          const response = await fetch('/guests?guest_id=' + id);
+          if (!response.ok) throw new Error('Could not load guest history.');
+          const data = await response.json();
+          if (version === modeVersion && id === selectedGuest()) renderAnswer(container, data);
+        } catch (error) {
+          if (version === modeVersion) container.textContent = error.message;
+        }
+      }
+
+      field('guestSearch').addEventListener('submit', async event => {
+        event.preventDefault();
+        const container = field('guestHistory');
+        if (!memoryOn()) return;
+        const version = modeVersion;
+        try {
+          const response = await fetch('/guests?q=' + encodeURIComponent(field('guestQuery').value));
+          if (!response.ok) throw new Error('Guest search failed.');
+          const data = await response.json();
+          if (version !== modeVersion) return;
+          field('guestId').replaceChildren(new Option('Select a guest', ''));
+          data.guests.forEach(guest => field('guestId').add(new Option(guest.name, guest.id)));
+          if (data.guests.length) {
+            field('guestId').value = data.guests[0].id;
+            await loadGuest();
+          } else {
+            container.textContent = 'No matching guest.';
+          }
+        } catch (error) {
+          if (version === modeVersion) container.textContent = error.message;
+        }
+      });
+      field('guestId').addEventListener('change', loadGuest);
+      field('noteForm').addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!selectedGuest() || !memoryOn()) return;
+        try {
+          const data = await send('/note', 'POST', {
+            guest_id: selectedGuest(), text: field('noteText').value,
+            staff_name: staffName(), memory_on: memoryOn()
+          });
+          field('noteText').value = '';
+          trackMemory(data);
+          await loadGuest();
+        } catch (error) {
+          field('guestHistory').textContent = error.message;
+        }
+      });
+
+      async function ask(intent) {
+        const container = field('evidence');
+        const version = modeVersion;
+        container.textContent = 'Loading evidence…';
+        try {
+          const text = ['recommend', 'why'].includes(intent) ? field('roomRequest').value : field('askText').value;
+          const data = await send('/ask', 'POST', {
+            text, intent, room: Number(field('askRoom').value) || null,
+            guest_id: selectedGuest(), memory_on: memoryOn()
+          });
+          if (version === modeVersion) renderAnswer(container, data);
+        } catch (error) {
+          if (version === modeVersion) container.textContent = error.message;
+        }
+      }
+      field('askForm').addEventListener('submit', event => { event.preventDefault(); ask(); });
+      field('recommendForm').addEventListener('submit', event => {
+        event.preventDefault();
+        ask('recommend');
+        field('evidence').scrollIntoView({block: 'nearest'});
+      });
+      field('quickQuestions').addEventListener('click', event => {
+        if (event.target.dataset.intent) ask(event.target.dataset.intent);
+      });
+      field('memoryOn').addEventListener('change', () => {
+        modeVersion++;
+        tracking++;
+        field('memoryProgress').textContent = '';
+        field('guestHistory').replaceChildren();
+        field('evidence').replaceChildren();
+        for (const id of ['guestId', 'guestQuery', 'noteText']) field(id).disabled = !memoryOn();
+        if (memoryOn() && selectedGuest()) loadGuest();
+        loadBriefing();
+      });
+
+      async function loadRooms() {
+        try {
+          const response = await fetch('/rooms');
+          if (!response.ok) throw new Error('Could not load rooms.');
+          for (const room of await response.json()) {
+            const button = document.createElement('button');
+            button.textContent = `Room ${room.number} · ${room.status}`;
+            button.title = room.description;
+            button.addEventListener('click', () => { field('askRoom').value = room.number; ask('room'); });
+            field('roomGrid').append(button);
+          }
+        } catch (error) {
+          field('roomGrid').textContent = error.message;
+        }
+      }
       loadBriefing()
+      loadRooms();
     </script>
   </body>
 </html>

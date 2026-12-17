@@ -1,9 +1,8 @@
-"""Minimal FastAPI entry point for ShiftMemory Stage 1."""
+"""FastAPI entry point for the ShiftMemory handover workflow."""
 
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime
-import re
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
@@ -18,8 +17,11 @@ from .briefing import group_briefing, parse_deadline
 from .database import connect
 from .schemas import ComplaintDetails, ComplaintInput, OutcomeInput
 from .llm import extract_complaint
-from .memory import retain
+from .memory import store_event
+from .intelligence import recorded_faults, room_history, router
 from seed import seed_sqlite
+
+app.include_router(router)
 
 
 @app.on_event("startup")
@@ -27,23 +29,8 @@ def startup() -> None:
     seed_sqlite(only_if_empty=True)
 
 
-def save_memory(content: str, guest_name: str | None = None) -> str | None:
-    """Replace known guest names with IDs before sending a memory."""
-    with closing(connect()) as conn:
-        guests = {row["name"]: row["id"] for row in conn.execute("SELECT id, name FROM guests")}
-    if guest_name and guest_name not in guests:
-        guests[guest_name] = "unknown"
-    if guests:
-        names = sorted(guests, key=len, reverse=True)
-        ids = {name.casefold(): guest_id for name, guest_id in guests.items()}
-        pattern = r"(?<!\w)(?:" + "|".join(map(re.escape, names)) + r")(?!\w)"
-        content = re.sub(pattern, lambda match: f"guest ID {ids[match[0].casefold()]}", content, flags=re.I)
-    content = re.sub(r"\b(?:Mr|Ms|Mrs|Miss|Dr)\.?\s+[A-Z][\w'-]+", "guest ID unknown", content)
-    return retain(content)
-
-
 def retain_complaint(row, staff_name, guest_name=None):
-    return save_memory(
+    return store_event(
         f"Room {row['room']}; guest ID {row['guest_id'] or 'unknown'}; "
         f"complaint {row['category']}: {row['description']}; "
         f"promise {row['promise'] or 'none'}; staff {staff_name}.",
@@ -87,9 +74,10 @@ def complaint(item: ComplaintInput) -> dict:
     if missing:
         return {"saved": True, "complaint_id": complaint_id, "needs_fallback_form": True,
                 "needs_details": missing, "extracted": extracted.model_dump()}
-    warning = retain_complaint(row, item.staff_name, extracted.guest_name) if item.memory_on else None
-    return {"saved": True, "complaint_id": complaint_id, "memory_message": warning,
-            "extracted": extracted.model_dump()}
+    advice = room_history(row["room"], row["category"], row["guest_id"], exclude=complaint_id) if item.memory_on else None
+    memory = retain_complaint(row, item.staff_name, extracted.guest_name) if item.memory_on else {}
+    return {"saved": True, "complaint_id": complaint_id, "memory_message": None,
+            "extracted": extracted.model_dump(), "advice": advice, **memory}
 
 
 @app.patch("/complaint/{complaint_id}")
@@ -105,8 +93,8 @@ def complete_fallback(complaint_id: int, details: ComplaintDetails) -> dict:
             raise HTTPException(404, "Complaint not found")
         if not cursor.rowcount:
             raise HTTPException(409, "This complaint has already been completed.")
-    warning = retain_complaint(row, details.staff_name) if details.memory_on else None
-    return {"saved": True, "complaint_id": complaint_id, "memory_message": warning}
+    memory = retain_complaint(row, details.staff_name) if details.memory_on else {}
+    return {"saved": True, "complaint_id": complaint_id, "memory_message": None, **memory}
 
 
 @app.post("/outcome")
@@ -123,18 +111,18 @@ def outcome(item: OutcomeInput) -> dict:
             (item.complaint_id, item.action, item.action_type, item.result, item.staff_name),
         )
         conn.execute("UPDATE complaints SET status='awaiting_check' WHERE id=?", (item.complaint_id,))
-    memory_message = None
+    memory = {}
     if item.memory_on:
-        memory_message = save_memory(
+        memory = store_event(
             f"Room {complaint['room']}; guest ID {complaint['guest_id'] or 'unknown'}; "
             f"{complaint['category']} action {item.action}; type {item.action_type}; "
             f"result {item.result}; staff {item.staff_name}."
         )
-    return {"saved": True, "outcome_id": cursor.lastrowid, "memory_message": memory_message}
+    return {"saved": True, "outcome_id": cursor.lastrowid, "memory_message": None, **memory}
 
 
 @app.get("/briefing")
-def briefing() -> dict:
+def briefing(include_faults: bool = False, memory_on: bool = True) -> dict:
     with closing(connect()) as conn:
         tasks = conn.execute(
             """SELECT t.*,g.name guest_name,'task' kind FROM tasks t
@@ -145,7 +133,10 @@ def briefing() -> dict:
                WHERE status IN ('open','awaiting_check')"""
         )
         items = [dict(row) for row in (*tasks, *complaints)]
-    return group_briefing(items, datetime.now())
+    result = group_briefing(items, datetime.now())
+    if include_faults and memory_on:
+        result["repeat_faults"] = [state for state in recorded_faults() if state["warning"]]
+    return result
 
 
 @app.get("/health")
