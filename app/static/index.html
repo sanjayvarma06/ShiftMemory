@@ -3,94 +3,375 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#173C32">
     <title>ShiftMemory</title>
     <style>
-      body { background: #0f172a; color: #e2e8f0; font-family: system-ui, sans-serif; margin: 0; }
-      main { max-width: 1000px; margin: 0 auto; padding: 24px; }
-      h1 { color: #5eead4; font-size: clamp(2.5rem, 9vw, 5rem); margin-bottom: .2em; }
-      p { font-size: 1.2rem; line-height: 1.6; }
-      .tag { color: #0f172a; background: #5eead4; border-radius: 999px; display: inline-block; font-weight: 700; padding: 6px 12px; }
-      section { background: #1e293b; border-radius: 12px; padding: 18px; margin: 16px 0; }
-      input, textarea, select, button { padding: 8px; margin: 4px; font: inherit; }
-      button { cursor: pointer; }
-      .room-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; }
-      .room-grid button { text-align: left; }
-      pre { white-space: pre-wrap; }
+      :root {
+        color-scheme: light;
+        --ivory: #F7F4EC;
+        --forest: #173C32;
+        --forest-dark: #123229;
+        --gold: #C5A46D;
+        --white: #FFFFFF;
+        --stone: #E9E5DA;
+        --ink: #292F2B;
+        --muted: #616861;
+        --soft-green: #EAF0EB;
+        --red: #8D4035;
+        --soft-red: #F9ECE9;
+        --soft-gold: #F5EDDD;
+        --shadow: 0 8px 25px rgba(35, 46, 39, .055);
+        --serif: "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      [hidden] { display: none !important; }
+      body { margin: 0; background: var(--ivory); color: var(--ink); font: 15px/1.55 "Segoe UI", system-ui, sans-serif; }
+      h1, h2, h3, h4, p { margin: 0; }
+      h1, h2, .brand-name, .metric-value { font-family: var(--serif); font-weight: 500; color: var(--forest); }
+      h1 { font-size: clamp(2.55rem, 4.25vw, 4rem); letter-spacing: -.055em; line-height: 1.03; }
+      h2 { font-size: clamp(1.55rem, 2vw, 1.94rem); letter-spacing: -.041em; line-height: 1.16; }
+      h3, h4 { line-height: 1.36; }
+      a { color: inherit; }
+      :focus-visible { outline: 2px solid #856231; outline-offset: 3px; }
+      .skip-link { position: fixed; top: 10px; left: 12px; z-index: 5; padding: 9px 13px; background: var(--white); color: var(--forest); transform: translateY(-160%); }
+      .skip-link:focus { transform: translateY(0); }
+
+      .shell { display: grid; grid-template-columns: 216px minmax(0, 1fr); min-height: 100vh; }
+      .rail {
+        position: sticky; top: 0; display: flex; flex-direction: column; gap: 36px;
+        align-self: start; height: 100dvh; padding: 28px 18px 20px;
+        background: var(--forest); color: #F7F4EC; overflow-y: auto;
+      }
+      .brand { display: flex; gap: 10px; align-items: center; text-decoration: none; padding: 0 5px; }
+      .brand-mark {
+        width: 35px; height: 35px; flex: 0 0 35px; display: grid; place-items: center;
+        border: 1px solid #C5A46D80; border-radius: 50%;
+        color: #E6C58E; font: 1.15rem/1 var(--serif);
+      }
+      .brand-name { color: #FBF6EB; font-size: 1.36rem; letter-spacing: -.045em; white-space: nowrap; }
+      .rail-label { margin: 0 10px 10px; color: #D5B985; font-size: .65rem; font-weight: 700; letter-spacing: .16em; text-transform: uppercase; }
+      .rail nav { display: grid; gap: 5px; }
+      .nav-link {
+        display: flex; align-items: center; gap: 10px; padding: 9px 10px;
+        border: 1px solid transparent; border-radius: 7px; text-decoration: none;
+        color: #E5EBE5; font-size: .87rem; white-space: nowrap;
+        transition: background-color .18s ease, border-color .18s ease;
+      }
+      .nav-link:hover, .nav-link:focus-visible { background: #24493e; border-color: #537065; }
+      .nav-link .glyph { width: 19px; color: #DFC291; font-size: 1rem; text-align: center; }
+      .rail-footer { margin-top: auto; padding: 16px 9px 0; border-top: 1px solid #476259; }
+      .rail-footer button { width: 100%; justify-content: flex-start; color: #F7F4EC; border-color: #667F72; background: transparent; }
+      .rail-footer button:hover { background: #295044; border-color: #DFC291; }
+      .work-area { min-width: 0; }
+      .toolbar {
+        display: flex; align-items: center; justify-content: space-between; gap: 18px;
+        min-height: 72px; padding: 13px clamp(18px, 3vw, 48px); background: var(--white);
+        border-bottom: 1px solid var(--stone);
+      }
+      .toolbar-title { color: var(--forest); font-size: .91rem; font-weight: 700; white-space: nowrap; }
+      .toolbar-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .toolbar-controls label { display: flex; gap: 7px; align-items: center; }
+      .toolbar-controls input:not([type="checkbox"]), .toolbar-controls select { min-height: 36px; padding: 4px 8px; font-size: .84rem; border-radius: 6px; }
+      #staffName { width: 7.6rem; }
+      .memory-control {
+        min-height: 36px; padding: 4px 10px; border: 1px solid #D0DDD3;
+        border-radius: 999px; color: var(--forest); background: var(--soft-green); white-space: nowrap;
+      }
+      .memory-control input { inline-size: 1rem; block-size: 1rem; margin: 0; accent-color: var(--forest); }
+      .memory-control:has(input:not(:checked)) { background: #F5F2EA; border-color: var(--stone); color: var(--muted); }
+      .memory-state::after { content: " off"; }
+      #memoryOn:checked + .memory-state::after { content: " on"; }
+
+      .content { margin: 0 auto; padding: clamp(24px, 3.45vw, 48px) clamp(18px, 3vw, 48px) 42px; max-width: 1560px; }
+      .intro { display: grid; gap: 11px; margin-bottom: 26px; }
+      .intro-meta {
+        display: flex; align-items: center; gap: 10px; color: #6D5530;
+        font-size: .73rem; font-weight: 700; letter-spacing: .13em; text-transform: uppercase;
+      }
+      .intro-meta::before { content: ""; width: 24px; height: 1px; background: var(--gold); }
+      .intro-copy { color: var(--muted); max-width: 60ch; }
+      .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(10px, 1.4vw, 18px); margin-bottom: 23px; }
+      .metric {
+        display: flex; align-items: center; gap: 13px; min-width: 0;
+        min-height: 79px; padding: 13px 16px; text-decoration: none;
+        background: var(--white); border: 1px solid var(--stone); border-radius: 12px;
+        box-shadow: var(--shadow);
+      }
+      .metric:hover { border-color: #C6BAA4; }
+      .metric-icon, .panel-icon {
+        display: grid; place-items: center; flex: 0 0 37px; width: 37px; height: 37px;
+        border: 1px solid #DDE6DD; border-radius: 9px; color: var(--forest); background: #F0F4EF;
+        font-size: 1rem; font-weight: 650;
+      }
+      .metric.overdue .metric-icon { color: var(--red); background: var(--soft-red); border-color: #F0DBD5; }
+      .metric.due_soon .metric-icon { color: #765424; background: var(--soft-gold); border-color: #E9DEC6; }
+      .metric-label { display: block; color: var(--muted); font-size: .78rem; font-weight: 650; }
+      .metric-value { font-size: 1.92rem; line-height: 1; font-variant-numeric: tabular-nums; }
+
+      .dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.24fr); gap: 20px; align-items: start; }
+      .panel-stack { display: grid; gap: 20px; min-width: 0; }
+      .panel {
+        min-width: 0; padding: clamp(16px, 1.95vw, 24px); background: var(--white);
+        border: 1px solid var(--stone); border-radius: 14px; box-shadow: var(--shadow);
+        scroll-margin-top: 18px;
+      }
+      .panel-head { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 17px; }
+      .panel-title { min-width: 0; flex: 1; }
+      .panel-head .button { min-height: 34px; }
+      .panel-hint { color: var(--muted); font-size: .85rem; margin-top: 4px; }
+      .full-width { grid-column: 1 / -1; }
+      .field { display: grid; gap: 5px; min-width: 0; }
+      .field-label { color: #414B42; font-size: .79rem; font-weight: 650; }
+      input:not([type="checkbox"]), select, textarea {
+        width: 100%; min-width: 0; min-height: 41px; padding: 8px 11px;
+        border: 1px solid #D9D8CC; border-radius: 8px; background: #FDFCF9; color: var(--ink); font: inherit;
+      }
+      input::placeholder, textarea::placeholder { color: #71786F; opacity: 1; }
+      textarea { display: block; resize: vertical; }
+      textarea:focus, input:not([type="checkbox"]):focus, select:focus { border-color: #668575; background: var(--white); }
+      :disabled { opacity: .62; cursor: not-allowed; }
+      .button, button {
+        display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+        min-height: 40px; padding: 7px 13px; border: 1px solid var(--forest);
+        border-radius: 8px; color: white; background: var(--forest);
+        font: 650 .82rem/1.35 "Segoe UI", system-ui, sans-serif; cursor: pointer;
+        transition: background-color .17s ease, border-color .17s ease, box-shadow .17s ease;
+      }
+      .button:hover, button:hover { background: #245244; border-color: #245244; }
+      .button.secondary { background: var(--white); color: var(--forest); border-color: #D3DFD5; }
+      .button.secondary:hover { background: var(--soft-green); border-color: #A6BAAC; }
+      .form-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+      .form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+      .field-wide { grid-column: 1 / -1; }
+      .form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 10px; margin-top: 12px; }
+      #fallback { margin-top: 14px; padding: 13px; border: 1px solid var(--stone); border-radius: 9px; background: #FAF8F1; }
+      #fallback h3 { margin-bottom: 10px; font-size: .9rem; }
+      .status { margin-top: 12px; padding: 9px 11px; border: 1px solid #DBE5DC; border-radius: 8px; color: var(--forest); background: var(--soft-green); font-size: .84rem; overflow-wrap: anywhere; }
+      .status:empty { display: none; }
+      #memoryProgress { margin: 0 0 18px; }
+
+      #briefing { display: grid; gap: 8px; }
+      .brief-group, .brief-faults { border: 1px solid var(--stone); border-radius: 9px; overflow: hidden; }
+      .brief-head {
+        display: flex; align-items: center; gap: 8px; padding: 8px 11px;
+        min-height: 35px; background: #FAF9F5; font-size: .79rem; font-weight: 700; color: var(--forest);
+      }
+      .brief-count {
+        min-width: 22px; margin-left: auto; padding: 1px 6px; border-radius: 999px;
+        background: #EBEEE8; color: var(--forest); text-align: center; font-size: .7rem;
+      }
+      .brief-group.overdue .brief-head { color: var(--red); background: var(--soft-red); }
+      .brief-group.overdue .brief-count { background: #F1DCD7; color: var(--red); }
+      .brief-group.due_soon .brief-head { color: #725321; background: var(--soft-gold); }
+      .brief-group.due_soon .brief-count { background: #EDE0C7; color: #725321; }
+      .brief-item { padding: 7px 11px; border-top: 1px solid #F0EEE6; color: var(--ink); font-size: .82rem; overflow-wrap: anywhere; }
+      .brief-item strong { display: inline-block; margin-right: 6px; font-weight: 700; }
+      .brief-empty { color: var(--muted); }
+      .brief-faults summary { cursor: pointer; }
+      .brief-faults summary::after { content: "+"; font-size: 1rem; line-height: 1; }
+      .brief-faults[open] summary::after { content: "−"; }
+      .brief-fault-label { border-top: 1px solid #F0EEE6; padding: 7px 11px; color: var(--red); font-size: .79rem; }
+      .fault { margin-top: 8px; padding: 9px 10px; border-left: 2px solid var(--gold); border-radius: 0 6px 6px 0; background: #FAF8F1; }
+      .fault p, .answer p { font-size: .85rem; overflow-wrap: anywhere; }
+      .fault h4 { margin-bottom: 4px; font-size: .83rem; color: var(--forest); }
+      .fault li { margin: 3px 0; }
+      .brief-faults .fault { margin: 8px; }
+      .room-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 7px; margin-top: 13px; }
+      .room-grid button {
+        display: grid; justify-content: start; gap: 3px; padding: 8px 9px;
+        text-align: left; background: #FAFBF8; border-color: #E4E9E1; color: var(--forest);
+      }
+      .room-grid button:hover { background: var(--soft-green); border-color: #A6BAAC; }
+      .room-status { color: var(--muted); font-size: .7rem; text-transform: capitalize; }
+      .room-status.vacant { color: #416754; }
+      .inset { margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--stone); }
+      .quick-questions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 11px; }
+      .quick-questions .button { border-radius: 999px; min-height: 34px; font-size: .77rem; }
+      .ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 19px; }
+      .answer { min-width: 0; padding: 14px; border: 1px solid var(--stone); border-radius: 10px; background: #FAF9F4; }
+      .answer h3 { margin: 0 0 7px; color: var(--forest); font: 500 1.25rem/1.25 var(--serif); }
+      .answer h4 { color: var(--forest); margin: 10px 0 3px; }
+      .answer p + p { margin-top: 5px; }
+      .answer details { margin-top: 8px; }
+      .answer summary { cursor: pointer; color: var(--forest); font-weight: 650; }
+      .answer-copy:empty::before { content: "Evidence will appear here."; color: var(--muted); font-size: .86rem; }
+      #askRoom { min-width: 5.2rem; }
+      #askForm .form-row { grid-template-columns: minmax(0, 1fr) 6rem auto; }
+
+      @media (max-width: 1100px) {
+        .shell { grid-template-columns: 185px minmax(0, 1fr); }
+        .rail { padding-inline: 12px; }
+        .dashboard { gap: 14px; }
+        .panel-stack { gap: 14px; }
+        .ask-layout { grid-template-columns: 1fr; }
+      }
+      @media (max-width: 850px) {
+        .shell { display: block; }
+        .rail { position: static; height: auto; gap: 12px; padding: 13px 17px; overflow: visible; }
+        .rail-label { display: none; }
+        .rail nav { display: flex; flex-wrap: wrap; gap: 3px; }
+        .nav-link { padding: 5px 8px; }
+        .rail-footer { position: absolute; top: 13px; right: 14px; margin: 0; padding: 0; border: 0; }
+        .rail-footer button { min-height: 35px; }
+      }
+      @media (max-width: 640px) {
+        .toolbar { align-items: flex-start; flex-direction: column; gap: 7px; padding: 9px 14px 12px; }
+        .toolbar-controls { gap: 7px; }
+        .toolbar-controls label { gap: 5px; }
+        .toolbar-controls label .field-label { font-size: .73rem; }
+        #staffName { width: 6rem; }
+        .dashboard { grid-template-columns: 1fr; }
+        .metrics { gap: 7px; }
+        .metric { gap: 4px; flex-direction: column; align-items: flex-start; min-height: 67px; padding: 8px; }
+        .metric-icon { display: none; }
+        .metric-value { font-size: 1.65rem; }
+        .metric-label { font-size: .69rem; }
+        .panel-head { gap: 8px; }
+        .panel-icon { width: 32px; height: 32px; flex-basis: 32px; }
+        #askForm .form-row { grid-template-columns: minmax(0, 1fr) auto; }
+        #askForm .question-field { grid-column: 1 / -1; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html { scroll-behavior: auto; }
+        *, *::before, *::after { transition: none !important; animation: none !important; }
+      }
     </style>
   </head>
   <body>
-    <main>
-      <h1>ShiftMemory</h1>
-      <p>Hotel shift handovers that remember what happened, what was tried, and what needs attention next.</p>
-      <label>Staff <input id="staffName" value="Reception" maxlength="120"></label>
-      <label>Shift <select id="shift"><option>Morning</option><option>Evening</option><option>Night</option></select></label>
-      <label><input id="memoryOn" type="checkbox" checked> Memory ON</label>
-      <p id="memoryProgress" role="status"></p>
-      <button id="resetDemo" type="button">Reset demo</button>
-      <section>
-        <h2>Log a complaint</h2>
-        <textarea id="complaint" rows="4" placeholder="Room 204 AC not cooling, promised a fix in 2 hours" style="width:100%"></textarea>
-        <button onclick="saveComplaint()">Save complaint</button>
-        <pre id="result"></pre>
-        <form id="fallback" hidden>
-          <label>Room <input id="fallbackRoom" type="number" min="1" required></label>
-          <label>Category <select id="fallbackCategory" required>
-            <option value="">Select a category</option>
-            <option value="ac">Air conditioning</option><option value="wifi">Wi-Fi</option>
-            <option value="water">Water</option><option value="cleaning">Cleaning</option>
-            <option value="noise">Noise</option><option value="other">Other</option>
-          </select></label>
-          <label>Issue <textarea id="fallbackDescription" required minlength="2" maxlength="1200"></textarea></label>
-          <button type="submit">Save missing details</button>
-        </form>
-      </section>
-      <section>
-        <h2>Shift briefing</h2>
-        <button onclick="loadBriefing()">Refresh briefing</button>
-        <div id="briefing"></div>
-      </section>
-      <section>
-        <h2>Record outcome</h2>
-        <input id="complaintId" placeholder="Complaint ID"><input id="action" placeholder="Action"><select id="actionType"><option>repair</option><option>workaround</option><option>service</option></select><input id="outcome" placeholder="Result"><button onclick="saveOutcome()">Save outcome</button>
-      </section>
-      <section>
-        <h2>Guest history</h2>
-        <form id="guestSearch">
-          <label>Name or phone <input id="guestQuery" maxlength="120" required></label>
-          <button>Search</button>
-        </form>
-        <label>Guest <select id="guestId"><option value="">Select a guest</option></select></label>
-        <form id="noteForm"><label>Staff note <textarea id="noteText" required maxlength="1000"></textarea></label>
-          <button>Save note</button></form>
-        <div id="guestHistory" aria-live="polite"></div>
-      </section>
-      <section>
-        <h2>Room suggestions</h2>
-        <form id="recommendForm">
-          <label>Room request <input id="roomRequest" placeholder="Quiet, high-floor, away from lift" maxlength="600"></label>
-          <button>Suggest rooms</button>
-        </form>
-        <div id="roomGrid" class="room-grid"></div>
-      </section>
-      <section>
-        <h2>Ask about the shift</h2>
-        <form id="askForm">
-          <label>Question <input id="askText" maxlength="600" placeholder="What happened in room 304?"></label>
-          <label>Room <input id="askRoom" type="number" min="1"></label>
-          <button>Ask</button>
-        </form>
-        <div id="quickQuestions">
-          <button data-intent="pending">Pending tasks</button>
-          <button data-intent="room">Room history</button>
-          <button data-intent="guest">Guest preferences</button>
-          <button data-intent="repeat">Repeat faults</button>
-          <button data-intent="recommend">Recommend a room</button>
-          <button data-intent="why">Why this room?</button>
+    <a class="skip-link" href="#main">Skip to shift overview</a>
+    <div class="shell">
+      <aside class="rail">
+        <a class="brand" href="#main"><span class="brand-mark" aria-hidden="true">S</span><span class="brand-name">ShiftMemory</span></a>
+        <div>
+          <p class="rail-label">Reception</p>
+          <nav aria-label="Reception workspace">
+            <a class="nav-link" href="#main"><span class="glyph" aria-hidden="true">◈</span>Shift overview</a>
+            <a class="nav-link" href="#log-panel"><span class="glyph" aria-hidden="true">＋</span>Log a complaint</a>
+            <a class="nav-link" href="#briefing-panel"><span class="glyph" aria-hidden="true">≡</span>Shift briefing</a>
+            <a class="nav-link" href="#guest-panel"><span class="glyph" aria-hidden="true">◇</span>Guest history</a>
+            <a class="nav-link" href="#rooms-panel"><span class="glyph" aria-hidden="true">⊞</span>Room suggestions</a>
+            <a class="nav-link" href="#ask-panel"><span class="glyph" aria-hidden="true">?</span>Ask the shift</a>
+          </nav>
         </div>
-        <h3>Why this advice?</h3>
-        <div id="evidence" aria-live="polite"></div>
-      </section>
-    </main>
+        <div class="rail-footer"><button id="resetDemo" type="button"><span aria-hidden="true">↺</span> Reset demo</button></div>
+      </aside>
+      <div class="work-area">
+        <header class="toolbar">
+          <div class="toolbar-title">Front desk operations</div>
+          <div class="toolbar-controls">
+            <label><span class="field-label">Staff</span><input id="staffName" value="Reception" maxlength="120"></label>
+            <label><span class="field-label">Shift</span><select id="shift"><option>Morning</option><option>Evening</option><option>Night</option></select></label>
+            <label class="memory-control"><input id="memoryOn" type="checkbox" aria-label="Use Hindsight memory" checked><span class="field-label memory-state">Memory</span></label>
+          </div>
+        </header>
+        <main class="content" id="main">
+          <header class="intro">
+            <p class="intro-meta">Reception handover</p>
+            <h1>Shift overview</h1>
+            <p class="intro-copy">Keep guest concerns, repair outcomes and follow-ups in view across every shift.</p>
+          </header>
+          <div class="metrics" aria-label="Current briefing counts">
+            <a class="metric overdue" href="#brief-overdue"><span class="metric-icon" aria-hidden="true">!</span><span><span class="metric-label">Overdue</span><strong class="metric-value" id="countOverdue">–</strong></span></a>
+            <a class="metric due_soon" href="#brief-due_soon"><span class="metric-icon" aria-hidden="true">◷</span><span><span class="metric-label">Due soon</span><strong class="metric-value" id="countDueSoon">–</strong></span></a>
+            <a class="metric" href="#brief-awaiting_check"><span class="metric-icon" aria-hidden="true">✓</span><span><span class="metric-label">Awaiting check</span><strong class="metric-value" id="countAwaiting">–</strong></span></a>
+          </div>
+          <p class="status" id="memoryProgress" role="status"></p>
+
+          <div class="dashboard">
+            <div class="panel-stack">
+              <section class="panel" id="log-panel" aria-labelledby="log-title">
+                <header class="panel-head"><span class="panel-icon" aria-hidden="true">＋</span><div class="panel-title"><h2 id="log-title">Log a complaint</h2><p class="panel-hint">Capture the guest’s request and any promised follow-up.</p></div></header>
+                <label class="field"><span class="field-label">Complaint details</span><textarea id="complaint" rows="3" placeholder="Room 204 AC is not cooling. Promised a fix in 2 hours."></textarea></label>
+                <div class="form-actions"><button type="button" onclick="saveComplaint()">Save complaint <span aria-hidden="true">→</span></button></div>
+                <p class="status" id="result" role="status"></p>
+                <form id="fallback" hidden>
+                  <h3>Complete complaint details</h3>
+                  <div class="form-grid">
+                    <label class="field"><span class="field-label">Room</span><input id="fallbackRoom" type="number" min="1" required></label>
+                    <label class="field"><span class="field-label">Category</span><select id="fallbackCategory" required>
+                      <option value="">Select a category</option>
+                      <option value="ac">Air conditioning</option><option value="wifi">Wi-Fi</option>
+                      <option value="water">Water</option><option value="cleaning">Cleaning</option>
+                      <option value="noise">Noise</option><option value="other">Other</option>
+                    </select></label>
+                    <label class="field field-wide"><span class="field-label">Issue</span><textarea id="fallbackDescription" required minlength="2" maxlength="1200"></textarea></label>
+                  </div>
+                  <div class="form-actions"><button type="submit">Save missing details</button></div>
+                </form>
+              </section>
+              <section class="panel" id="outcome-panel" aria-labelledby="outcome-title">
+                <header class="panel-head"><span class="panel-icon" aria-hidden="true">✓</span><div class="panel-title"><h2 id="outcome-title">Record outcome</h2></div></header>
+                <div class="form-grid">
+                  <label class="field"><span class="field-label">Complaint ID</span><input id="complaintId" inputmode="numeric" placeholder="e.g. 42"></label>
+                  <label class="field"><span class="field-label">Action type</span><select id="actionType"><option>repair</option><option>workaround</option><option>service</option></select></label>
+                  <label class="field"><span class="field-label">Action taken</span><input id="action" placeholder="e.g. Cleared the drain pipe"></label>
+                  <label class="field"><span class="field-label">Result</span><input id="outcome" placeholder="e.g. worked"></label>
+                </div>
+                <div class="form-actions"><button type="button" class="button secondary" onclick="saveOutcome()">Save outcome</button></div>
+                <p class="status" id="outcomeResult" role="status"></p>
+              </section>
+            </div>
+
+            <section class="panel" id="briefing-panel" aria-labelledby="briefing-title">
+              <header class="panel-head"><span class="panel-icon" aria-hidden="true">≡</span><div class="panel-title"><h2 id="briefing-title">Shift briefing</h2><p class="panel-hint">Priorities and follow-ups for the front desk.</p></div><button class="button secondary" type="button" onclick="loadBriefing()">Refresh <span aria-hidden="true">↻</span></button></header>
+              <div id="briefing" aria-live="polite">Loading shift briefing…</div>
+            </section>
+
+            <section class="panel" id="guest-panel" aria-labelledby="guest-title">
+              <header class="panel-head"><span class="panel-icon" aria-hidden="true">◇</span><div class="panel-title"><h2 id="guest-title">Guest history</h2><p class="panel-hint">Review preferences, past complaints and staff notes.</p></div></header>
+              <form id="guestSearch" class="form-row">
+                <label class="field"><span class="field-label">Name or phone</span><input id="guestQuery" maxlength="120" required></label>
+                <button>Search</button>
+              </form>
+              <label class="field inset"><span class="field-label">Guest</span><select id="guestId"><option value="">Select a guest</option></select></label>
+              <form id="noteForm" class="inset">
+                <label class="field"><span class="field-label">Staff note</span><textarea id="noteText" rows="2" required maxlength="1000"></textarea></label>
+                <div class="form-actions"><button class="button secondary">Save note</button></div>
+              </form>
+              <div id="guestHistory" class="answer inset" aria-live="polite" hidden></div>
+            </section>
+
+            <section class="panel" id="rooms-panel" aria-labelledby="rooms-title">
+              <header class="panel-head"><span class="panel-icon" aria-hidden="true">⊞</span><div class="panel-title"><h2 id="rooms-title">Room suggestions</h2><p class="panel-hint">Match a request or open a room’s history.</p></div></header>
+              <form id="recommendForm" class="form-row">
+                <label class="field"><span class="field-label">Room request</span><input id="roomRequest" placeholder="Quiet, upper floor, away from the lift" maxlength="600"></label>
+                <button>Suggest rooms</button>
+              </form>
+              <div id="roomGrid" class="room-grid"></div>
+            </section>
+
+            <section class="panel full-width" id="ask-panel" aria-labelledby="ask-title">
+              <header class="panel-head"><span class="panel-icon" aria-hidden="true">?</span><div class="panel-title"><h2 id="ask-title">Ask about the shift</h2></div></header>
+              <div class="ask-layout">
+                <div>
+                  <form id="askForm">
+                    <div class="form-row">
+                      <label class="field question-field"><span class="field-label">Question</span><input id="askText" maxlength="600" placeholder="What happened in Room 304?"></label>
+                      <label class="field"><span class="field-label">Room</span><input id="askRoom" type="number" min="1"></label>
+                      <button>Ask</button>
+                    </div>
+                  </form>
+                  <div id="quickQuestions" class="quick-questions" aria-label="Quick questions">
+                    <button class="button secondary" data-intent="pending">Pending tasks</button>
+                    <button class="button secondary" data-intent="room">Room history</button>
+                    <button class="button secondary" data-intent="guest">Guest preferences</button>
+                    <button class="button secondary" data-intent="repeat">Repeat faults</button>
+                    <button class="button secondary" data-intent="recommend">Recommend a room</button>
+                    <button class="button secondary" data-intent="why">Why this room?</button>
+                  </div>
+                </div>
+                <div class="answer" id="answer-panel">
+                  <h3>Why this advice?</h3>
+                  <div id="evidence" class="answer-copy" aria-live="polite"></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
     <script>
       const field = id => document.getElementById(id);
       const memoryOn = () => field('memoryOn').checked;
@@ -156,44 +437,90 @@
       });
 
       async function saveOutcome() {
-        field('result').textContent = 'Saving outcome…';
+        const status = field('outcomeResult');
+        status.textContent = 'Saving outcome…';
         try {
           const data = await send('/outcome', 'POST', {
             complaint_id: Number(field('complaintId').value), action: field('action').value,
             action_type: field('actionType').value, result: field('outcome').value,
             staff_name: staffName(), memory_on: memoryOn()
           });
-          field('result').textContent = data.memory_message || 'Outcome saved.';
+          status.textContent = data.memory_message || 'Outcome saved.';
           trackMemory(data);
           await loadBriefing();
         } catch (error) {
-          field('result').textContent = error.message;
+          status.textContent = error.message;
         }
       }
 
       async function loadBriefing() {
         const container = field('briefing');
+        const groups = {
+          overdue: ['Overdue', 'countOverdue'],
+          due_soon: ['Due soon', 'countDueSoon'],
+          open: ['Open', null],
+          awaiting_check: ['Awaiting check', 'countAwaiting']
+        };
+        const enabled = memoryOn();
+        const version = modeVersion;
         try {
-          const response = await fetch('/briefing?include_faults=true&memory_on=' + memoryOn());
+          const response = await fetch('/briefing?include_faults=true&memory_on=' + enabled);
           if (!response.ok) throw new Error('Could not load the shift briefing.');
           const data = await response.json();
+          if (version !== modeVersion) return;
           container.replaceChildren();
-          for (const group of ['overdue', 'due_soon', 'open', 'awaiting_check']) {
+          for (const [group, [label, metric]] of Object.entries(groups)) {
+            const entries = data[group];
+            if (metric) field(metric).textContent = entries.length;
+            const card = document.createElement('div');
+            card.className = 'brief-group ' + group;
+            card.id = 'brief-' + group;
             const heading = document.createElement('h3');
-            heading.textContent = group.replace('_', ' ');
-            container.append(heading);
-            for (const item of data[group]) {
-              const line = document.createElement('p');
-              const label = item.kind === 'complaint' ? `Complaint #${item.id} · ` : '';
-              line.textContent = `${label}Room ${item.room ?? 'unassigned'}: ${item.description}`;
-              container.append(line);
+            heading.className = 'brief-head';
+            heading.textContent = label;
+            const count = document.createElement('span');
+            count.className = 'brief-count';
+            count.textContent = entries.length;
+            heading.append(count);
+            card.append(heading);
+            if (!entries.length) {
+              const empty = document.createElement('p');
+              empty.className = 'brief-item brief-empty';
+              empty.textContent = 'No items.';
+              card.append(empty);
             }
+            for (const item of entries) {
+              const line = document.createElement('p');
+              line.className = 'brief-item';
+              const location = document.createElement('strong');
+              location.textContent = item.room === null ? 'Unassigned' : `Room ${item.room}`;
+              line.textContent = item.kind === 'complaint' ? `#${item.id} · ${item.description}` : item.description;
+              line.prepend(location);
+              card.append(line);
+            }
+            container.append(card);
           }
-          if (memoryOn() && data.repeat_faults?.length) {
-            addLine(container, 'Repeat faults', 'h3');
-            data.repeat_faults.forEach(fault => renderFault(container, fault));
+          if (enabled && data.repeat_faults?.length) {
+            const card = document.createElement('details');
+            card.className = 'brief-faults';
+            const heading = document.createElement('summary');
+            heading.className = 'brief-head';
+            heading.textContent = 'Repeat faults';
+            const count = document.createElement('span');
+            count.className = 'brief-count';
+            count.textContent = data.repeat_faults.length;
+            heading.append(count);
+            card.append(heading);
+            data.repeat_faults.forEach(fault => renderFault(card, fault));
+            container.append(card);
+            const rooms = document.createElement('p');
+            rooms.className = 'brief-fault-label';
+            rooms.textContent = data.repeat_faults.map(fault => `Room ${fault.room} · ${fault.category}`).join('   /   ');
+            card.after(rooms);
           }
         } catch (error) {
+          if (version !== modeVersion) return;
+          for (const [, metric] of Object.values(groups)) if (metric) field(metric).textContent = '–';
           container.textContent = error.message;
         }
       }
@@ -205,9 +532,12 @@
       }
 
       function renderFault(container, fault) {
-        addLine(container, `Room ${fault.room} · ${fault.category} · ${fault.complaint_count} complaints, ${fault.failed_attempts.length} unsuccessful attempts`, 'h4');
-        fault.complaints.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.description}`));
-        fault.failed_attempts.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.action} — ${item.assessment}`));
+        const block = document.createElement('div');
+        block.className = 'fault';
+        addLine(block, `Room ${fault.room} · ${fault.category} · ${fault.complaint_count} complaints, ${fault.failed_attempts.length} unsuccessful attempts`, 'h4');
+        fault.complaints.forEach(item => addLine(block, `${item.created_at.slice(0, 10)} · ${item.description}`));
+        fault.failed_attempts.forEach(item => addLine(block, `${item.created_at.slice(0, 10)} · ${item.action} — ${item.assessment}`));
+        container.append(block);
       }
 
       function renderAnswer(container, data) {
@@ -289,8 +619,13 @@
       async function loadGuest() {
         const container = field('guestHistory');
         const id = selectedGuest();
-        if (!id || !memoryOn()) return container.replaceChildren();
+        if (!id || !memoryOn()) {
+          container.replaceChildren();
+          container.hidden = true;
+          return;
+        }
         const version = modeVersion;
+        container.hidden = false;
         container.textContent = 'Loading guest history…';
         try {
           const response = await fetch('/guests?guest_id=' + id);
@@ -307,6 +642,8 @@
         const container = field('guestHistory');
         if (!memoryOn()) return;
         const version = modeVersion;
+        container.hidden = false;
+        container.textContent = 'Searching guest records…';
         try {
           const response = await fetch('/guests?q=' + encodeURIComponent(field('guestQuery').value));
           if (!response.ok) throw new Error('Guest search failed.');
@@ -370,6 +707,7 @@
         tracking++;
         field('memoryProgress').textContent = '';
         field('guestHistory').replaceChildren();
+        field('guestHistory').hidden = true;
         field('evidence').replaceChildren();
         for (const id of ['guestId', 'guestQuery', 'noteText']) field(id).disabled = !memoryOn();
         if (memoryOn() && selectedGuest()) loadGuest();
@@ -388,8 +726,10 @@
           field('complaintId').value = '';
           field('guestId').replaceChildren(new Option('Select a guest', ''));
           field('guestHistory').replaceChildren();
+          field('guestHistory').hidden = true;
           field('evidence').replaceChildren();
           field('memoryProgress').textContent = '';
+          field('outcomeResult').textContent = '';
           field('result').textContent = 'SQLite demo data restored. Hindsight memories were kept.';
           await loadBriefing();
           field('roomGrid').replaceChildren();
@@ -405,7 +745,13 @@
           if (!response.ok) throw new Error('Could not load rooms.');
           for (const room of await response.json()) {
             const button = document.createElement('button');
-            button.textContent = `Room ${room.number} · ${room.status}`;
+            button.type = 'button';
+            const number = document.createElement('span');
+            number.textContent = `Room ${room.number}`;
+            const status = document.createElement('span');
+            status.className = room.status === 'vacant' ? 'room-status vacant' : 'room-status';
+            status.textContent = room.status;
+            button.append(number, status);
             button.title = room.description;
             button.addEventListener('click', () => { field('askRoom').value = room.number; ask('room'); });
             field('roomGrid').append(button);
