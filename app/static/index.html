@@ -14,6 +14,7 @@
         --gold: #C5A46D;
         --white: #FFFFFF;
         --stone: #E9E5DA;
+        --control-border: #7B8174;
         --ink: #292F2B;
         --muted: #616861;
         --soft-green: #EAF0EB;
@@ -60,6 +61,7 @@
         transition: background-color .18s ease, border-color .18s ease;
       }
       .nav-link:hover, .nav-link:focus-visible { background: #24493e; border-color: #537065; }
+      .rail :focus-visible { outline-color: #F7E8C8; }
       .nav-link .glyph { width: 19px; color: #DFC291; font-size: 1rem; text-align: center; }
       .rail-footer { margin-top: auto; padding: 16px 9px 0; border-top: 1px solid #476259; }
       .rail-footer button { width: 100%; justify-content: flex-start; color: #F7F4EC; border-color: #667F72; background: transparent; }
@@ -126,7 +128,7 @@
       .field-label { color: #414B42; font-size: .79rem; font-weight: 650; }
       input:not([type="checkbox"]), select, textarea {
         width: 100%; min-width: 0; min-height: 41px; padding: 8px 11px;
-        border: 1px solid #D9D8CC; border-radius: 8px; background: #FDFCF9; color: var(--ink); font: inherit;
+        border: 1px solid var(--control-border); border-radius: 8px; background: #FDFCF9; color: var(--ink); font: inherit;
       }
       input::placeholder, textarea::placeholder { color: #71786F; opacity: 1; }
       textarea { display: block; resize: vertical; }
