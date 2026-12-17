@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import database
 from app.main import app
 from app.rules import fault_states
+from app.schemas import ComplaintExtract
 
 
 class FaultTests(unittest.TestCase):
@@ -52,6 +53,24 @@ class IntelligenceTests(unittest.TestCase):
         self.reflect = self.enterContext(patch("app.intelligence.reflect_pattern"))
         self.reflect.return_value = {"reflection": "A test response from the SDK boundary."}
         self.client = self.enterContext(TestClient(app))
+
+    def test_logging_recurrence_reopens_fault_without_showing_current_report_as_history(self):
+        extracted = ComplaintExtract(room=207, category="water", description="No hot water again")
+        with patch("app.main.extract_complaint", return_value=extracted), \
+             patch("app.main.store_event", return_value={}):
+            response = self.client.post("/complaint", json={"text": "Room 207 has no hot water again."})
+        self.assertEqual(response.status_code, 200)
+        saved = response.json()
+        advice = saved["advice"]
+        fault = advice["faults"][0]
+        self.assertIsNone(fault["resolution"])
+        self.assertTrue(fault["warning"])
+        self.assertEqual(fault["complaint_count"], 4)
+        self.assertEqual(len(fault["complaints"]), 3)
+        self.assertNotIn(saved["complaint_id"], [row["id"] for row in advice["complaints"]])
+        self.assertNotIn(saved["complaint_id"], [row["id"] for row in fault["complaints"]])
+        self.assertIn("The fault returned", advice["answer"])
+        self.assertIn("Plumber repaired pipe joint", advice["answer"])
 
     def test_both_room_modes_and_wheelchair_ranking(self):
         text = "Quiet, high-floor, away from lift"

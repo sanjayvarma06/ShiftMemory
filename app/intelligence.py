@@ -39,16 +39,13 @@ class NoteRequest(BaseModel):
     memory_on: bool = True
 
 
-def load_history(room=None, guest_id=None, category=None, exclude=None):
+def load_history(room=None, guest_id=None, category=None):
     conditions = ["status <> 'needs_details'"]
     params = []
     for field, value in (("room", room), ("guest_id", guest_id), ("category", category)):
         if value is not None:
             conditions.append(f"{field}=?")
             params.append(value)
-    if exclude is not None:
-        conditions.append("id<>?")
-        params.append(exclude)
     filters = " AND ".join(conditions)
     with closing(connect()) as conn:
         complaints = [dict(row) for row in conn.execute(
@@ -167,18 +164,26 @@ def recommend(item: RoomRequest):
     return {**result, **memory}
 
 
-def room_history(room, category=None, guest_id=None, exclude=None):
-    complaints, outcomes = load_history(room=room, category=category, exclude=exclude)
+def room_history(room, category=None, guest_id=None, current_id=None):
+    complaints, outcomes = load_history(room=room, category=category)
     states = fault_states(complaints, outcomes)
+    if current_id is not None:
+        complaints = [row for row in complaints if row["id"] != current_id]
+        for state in states:
+            state["complaints"] = [row for row in state["complaints"] if row["id"] != current_id]
     conflicting = [row for row in outcomes if row["result"].casefold() == "conflicting"]
     # Keep each conflicting source record verbatim, including both accounts in a combined note.
     attempts = [row for row in outcomes if row["result"].casefold() != "conflicting"]
     resolution = next((state["resolution"] for state in states if state["resolution"]), None)
+    returned = next((attempt for state in states for attempt in reversed(state["failed_attempts"])
+                     if attempt["assessment"] == "did not last"), None)
     candidates = [row for row in attempts if row["result"].casefold() in CONFIRMED]
     if conflicting:
         answer = "The records conflict. Read both accounts and verify the current condition with staff."
     elif resolution:
         answer = f"Confirmed repair: {resolution['action']}. No return of the fault is recorded."
+    elif returned:
+        answer = f"The fault returned after this repair: {returned['action']}. Verify the current condition."
     elif candidates:
         answer = f"An earlier action was recorded as worked: {candidates[0]['action']}. Verify whether it lasted."
     elif attempts:

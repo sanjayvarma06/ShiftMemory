@@ -74,7 +74,7 @@ def complaint(item: ComplaintInput) -> dict:
     if missing:
         return {"saved": True, "complaint_id": complaint_id, "needs_fallback_form": True,
                 "needs_details": missing, "extracted": extracted.model_dump()}
-    advice = room_history(row["room"], row["category"], row["guest_id"], exclude=complaint_id) if item.memory_on else None
+    advice = room_history(row["room"], row["category"], row["guest_id"], current_id=complaint_id) if item.memory_on else None
     memory = retain_complaint(row, item.staff_name, extracted.guest_name) if item.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "memory_message": None,
             "extracted": extracted.model_dump(), "advice": advice, **memory}

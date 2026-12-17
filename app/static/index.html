@@ -204,7 +204,7 @@
       }
 
       function renderFault(container, fault) {
-        addLine(container, `Room ${fault.room} · ${fault.category} · ${fault.complaints.length} complaints, ${fault.failed_attempts.length} unsuccessful attempts`, 'h4');
+        addLine(container, `Room ${fault.room} · ${fault.category} · ${fault.complaint_count} complaints, ${fault.failed_attempts.length} unsuccessful attempts`, 'h4');
         fault.complaints.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.description}`));
         fault.failed_attempts.forEach(item => addLine(container, `${item.created_at.slice(0, 10)} · ${item.action} — ${item.assessment}`));
       }

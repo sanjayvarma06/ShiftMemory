@@ -61,6 +61,7 @@ def fault_states(complaints, outcomes, now=None):
         states.append({
             "room": room, "category": category,
             "warning": len(failures) >= 2 or len(recent_reports) >= 3,
+            "complaint_count": len(recent_reports),
             "complaints": recent_reports, "failed_attempts": failures,
             "resolution": resolution,
             "unresolved": bool(recent_reports and resolution is None and not service_completed),
