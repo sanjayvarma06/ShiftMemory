@@ -18,6 +18,123 @@
       <h1>ShiftMemory</h1>
       <p>Hotel shift handovers that remember what happened, what was tried, and what needs attention next.</p>
       <p>The foundation is running. The full receptionist workflow arrives in later stages.</p>
+      <section>
+        <h2>Log a complaint</h2>
+        <textarea id="complaint" rows="4" placeholder="Room 204 AC not cooling, promised a fix in 2 hours" style="width:100%"></textarea>
+        <button onclick="saveComplaint()">Save complaint</button>
+        <pre id="result"></pre>
+        <form id="fallback" hidden>
+          <label>Room <input id="fallbackRoom" type="number" min="1" required></label>
+          <label>Category <select id="fallbackCategory" required>
+            <option value="">Select a category</option>
+            <option value="ac">Air conditioning</option><option value="wifi">Wi-Fi</option>
+            <option value="water">Water</option><option value="cleaning">Cleaning</option>
+            <option value="noise">Noise</option><option value="other">Other</option>
+          </select></label>
+          <label>Issue <textarea id="fallbackDescription" required minlength="2" maxlength="1200"></textarea></label>
+          <button type="submit">Save missing details</button>
+        </form>
+      </section>
+      <section>
+        <h2>Shift briefing</h2>
+        <button onclick="loadBriefing()">Refresh briefing</button>
+        <div id="briefing"></div>
+      </section>
+      <section>
+        <h2>Record outcome</h2>
+        <input id="complaintId" placeholder="Complaint ID"><input id="action" placeholder="Action"><select id="actionType"><option>repair</option><option>workaround</option><option>service</option></select><input id="outcome" placeholder="Result"><button onclick="saveOutcome()">Save outcome</button>
+      </section>
     </main>
+    <script>
+      const field = id => document.getElementById(id);
+      let fallbackId = null;
+
+      async function send(url, method, data) {
+        const response = await fetch(url, {
+          method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+        });
+        const body = await response.json();
+        if (!response.ok) {
+          throw new Error(typeof body.detail === 'string' ? body.detail : 'Check the form details and try again.');
+        }
+        return body;
+      }
+
+      async function saveComplaint() {
+        try {
+          const text = field('complaint').value;
+          const data = await send('/complaint', 'POST', {text});
+          field('result').textContent = data.memory_message || data.message ||
+            (data.needs_fallback_form ? 'Complaint saved. Complete the missing details below.' : 'Complaint saved.');
+          fallbackId = data.needs_fallback_form ? data.complaint_id : null;
+          field('fallback').hidden = fallbackId === null;
+          if (fallbackId !== null) {
+            field('fallbackRoom').value = data.extracted?.room ?? '';
+            field('fallbackCategory').value = data.extracted?.category ?? '';
+            field('fallbackDescription').value = data.extracted?.description || text;
+          } else {
+            field('complaintId').value = data.complaint_id;
+          }
+          await loadBriefing();
+        } catch (error) {
+          field('result').textContent = error.message;
+        }
+      }
+
+      field('fallback').addEventListener('submit', async event => {
+        event.preventDefault();
+        try {
+          const data = await send('/complaint/' + fallbackId, 'PATCH', {
+            room: Number(field('fallbackRoom').value),
+            category: field('fallbackCategory').value,
+            description: field('fallbackDescription').value
+          });
+          field('result').textContent = data.memory_message || 'Complaint completed.';
+          field('complaintId').value = data.complaint_id;
+          field('fallback').hidden = true;
+          fallbackId = null;
+          await loadBriefing();
+        } catch (error) {
+          field('result').textContent = error.message;
+        }
+      });
+
+      async function saveOutcome() {
+        try {
+          const data = await send('/outcome', 'POST', {
+            complaint_id: Number(field('complaintId').value), action: field('action').value,
+            action_type: field('actionType').value, result: field('outcome').value
+          });
+          field('result').textContent = data.memory_message || 'Outcome saved.';
+          await loadBriefing();
+        } catch (error) {
+          field('result').textContent = error.message;
+        }
+      }
+
+      async function loadBriefing() {
+        const container = field('briefing');
+        try {
+          const response = await fetch('/briefing');
+          if (!response.ok) throw new Error('Could not load the shift briefing.');
+          const data = await response.json();
+          container.replaceChildren();
+          for (const group of ['overdue', 'due_soon', 'open', 'awaiting_check']) {
+            const heading = document.createElement('h3');
+            heading.textContent = group.replace('_', ' ');
+            container.append(heading);
+            for (const item of data[group]) {
+              const line = document.createElement('p');
+              const label = item.kind === 'complaint' ? `Complaint #${item.id} · ` : '';
+              line.textContent = `${label}Room ${item.room ?? 'unassigned'}: ${item.description}`;
+              container.append(line);
+            }
+          }
+        } catch (error) {
+          container.textContent = error.message;
+        }
+      }
+      loadBriefing()
+    </script>
   </body>
 </html>
