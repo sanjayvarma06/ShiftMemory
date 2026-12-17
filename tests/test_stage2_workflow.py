@@ -13,6 +13,10 @@ from fastapi.testclient import TestClient
 
 from app import database
 from app.main import app
+from app.privacy import redact_phones
+
+
+LANDLINES = ("020-7946-0958", "020 7946 0958", "(020) 7946 0958", "(020)7946-0958")
 
 
 class ComplaintWorkflowTests(unittest.TestCase):
@@ -35,6 +39,31 @@ class ComplaintWorkflowTests(unittest.TestCase):
         self.groq.return_value = SimpleNamespace(choices=[
             SimpleNamespace(message=SimpleNamespace(content=json.dumps(fields)))
         ])
+
+    def test_landline_redaction_preserves_other_numbers(self):
+        details = "Room 204 on 2026-12-17 at 14:30, ticket SM-12345, 2 towels, £123.4567."
+        self.assertEqual(redact_phones(details), details)
+        for number in LANDLINES:
+            with self.subTest(number=number):
+                self.assertEqual(redact_phones(f"{details} Call {number}."),
+                                 f"{details} Call [phone removed].")
+
+    def test_landlines_never_reach_groq_or_hindsight_payloads(self):
+        details = "Room 204 needs 2 towels on 2026-12-17."
+        for number in LANDLINES:
+            with self.subTest(number=number):
+                original = f"{details} Call {number}."
+                # Also exercise Hindsight's own redaction if the extractor returns a number.
+                self.groq_reply(room=204, category="cleaning", description=original)
+                response = self.client.post("/complaint", json={"text": original})
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json()["saved"])
+                self.assertIsNone(response.json()["memory_message"])
+                groq_text = self.groq.call_args.kwargs["messages"][-1]["content"]
+                hindsight_text = self.retain.call_args.kwargs["content"]
+                for payload in (groq_text, hindsight_text):
+                    self.assertNotIn(number, payload)
+                    self.assertIn(f"{details} Call [phone removed].", payload)
 
     def test_partial_extraction_preserves_id_and_redacts_both_api_requests(self):
         for fields in ({"room": None, "category": "water", "description": "Cold water"},
