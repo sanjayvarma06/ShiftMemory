@@ -294,21 +294,32 @@ def reopen_complaint(complaint_id: int, item: VerifyInput, _: Principal = Depend
 @app.post("/complaint/{complaint_id}/verify")
 def verify_complaint(complaint_id: int, item: VerifyInput, _: Principal = Depends(current_principal)) -> dict:
     with closing(connect()) as conn, conn:
-        row = conn.execute("SELECT status FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+        row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if not row: raise HTTPException(404, "Complaint not found")
         if row["status"] != "awaiting_verification": raise HTTPException(409, "Complaint is not awaiting repair verification.")
         eligible = conn.execute(
-            "SELECT id FROM outcomes WHERE complaint_id=? AND action_type='repair' AND result='worked_not_verified' ORDER BY id DESC LIMIT 1",
+            "SELECT * FROM outcomes WHERE complaint_id=? AND action_type='repair' AND result='worked_not_verified' ORDER BY id DESC LIMIT 1",
             (complaint_id,),
         ).fetchone()
         if not eligible:
             raise HTTPException(409, "No repair outcome is awaiting verification.")
         status = "resolved" if item.verified else "open"
-        if item.verified:
-            conn.execute("UPDATE outcomes SET result='worked' WHERE id=?", (eligible["id"],))
-        conn.execute("UPDATE complaints SET status=?,updated_at=? WHERE id=?", (status, datetime.now().isoformat(), complaint_id))
+        result = "worked" if item.verified else "did_not_last"
+        revision = datetime.now().isoformat()
+        conn.execute("UPDATE outcomes SET result=? WHERE id=?", (result, eligible["id"]))
+        conn.execute("UPDATE complaints SET status=?,updated_at=? WHERE id=?", (status, revision, complaint_id))
         event(conn, complaint_id, "verified" if item.verified else "verification_failed", _.name)
-    return {"saved": True, "complaint_id": complaint_id, "status": status}
+    memory = {}
+    if item.memory_on:
+        memory = store_event(
+            f"Room {row['room']}; guest ID {row['guest_id'] or 'unknown'}; "
+            f"{row['category']} action {eligible['action']}; type repair; "
+            f"result {result}; staff {_.name}.",
+            event_key=f"{(1 << 122) + eligible['id']:032x}",
+            provenance={"kind": "outcome", "complaint_id": complaint_id,
+                        "outcome_id": eligible["id"], "revision": revision},
+        )
+    return {"saved": True, "complaint_id": complaint_id, "outcome_id": eligible["id"], "status": status, **memory}
 
 
 @app.post("/task")

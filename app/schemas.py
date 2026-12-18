@@ -61,6 +61,7 @@ class CancelInput(BaseModel):
 class VerifyInput(BaseModel):
     staff_name: StaffName = 'Reception'
     verified: bool = True
+    memory_on: bool = True
 
 class TaskInput(BaseModel):
     complaint_id: int | None = Field(default=None, gt=0)

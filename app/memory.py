@@ -2,6 +2,7 @@
 from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import json
 import os
 import re
@@ -14,6 +15,12 @@ from .database import connect
 from .privacy import redact_outbound
 
 EVENT_MARKER = re.compile(r"\[ShiftMemory event ([0-9a-f]{32})\]", re.I)
+
+
+def provenance_fingerprint(*values) -> str:
+    """Stable, non-secret fingerprint for locally authoritative source fields."""
+    payload = json.dumps(values, ensure_ascii=False, separators=(",", ":"), default=str)
+    return sha256(payload.encode("utf-8")).hexdigest()
 
 
 def client_settings():
@@ -59,7 +66,7 @@ def store_event(content: str, guest_name: str | None = None, event_key: str | No
     """Persist a retryable local outbox record before retaining an external memory.
 
     A stable receipt is also the Hindsight tag, so retrying an interrupted request does
-    not mint a second logical event. Existing callers without a key remain supported.
+    not mint a second logical event. New operational writes require local provenance.
     """
     receipt = event_key or uuid4().hex
     safe_content = private_text(content, guest_name)
@@ -78,6 +85,16 @@ def store_event(content: str, guest_name: str | None = None, event_key: str | No
             safe_content = existing["content"]
             conn.execute("UPDATE memory_outbox SET status='sending',updated_at=? WHERE event_key=?",
                          (datetime.now(timezone.utc).isoformat(), receipt))
+        elif not provenance:
+            conn.execute(
+                """INSERT INTO memory_outbox(event_key,content,guest_name,provenance,receipt,status,error,updated_at)
+                   VALUES (?,?,?,?,?,'suppressed',?,?)""",
+                (receipt, safe_content, guest_name, provenance_json, receipt,
+                 "Memory save skipped because local provenance is required.",
+                 datetime.now(timezone.utc).isoformat()),
+            )
+            return {"memory_message": "Memory save skipped because local provenance is required.",
+                    "memory_receipt": None, "memory_status": "suppressed"}
         else:
             conn.execute("INSERT INTO memory_outbox(event_key,content,guest_name,provenance,receipt,status,updated_at) VALUES (?,?,?,?,?,'sending',?)",
                          (receipt, safe_content, guest_name, provenance_json, receipt, datetime.now(timezone.utc).isoformat()))
@@ -97,7 +114,7 @@ def retry_pending_memories(limit: int = 20) -> list[dict]:
     """
     with closing(connect()) as conn:
         rows = [dict(row) for row in conn.execute(
-            "SELECT event_key,content,guest_name,attempts,updated_at,status FROM memory_outbox WHERE status IN ('pending','failed','sending') AND attempts < 5 ORDER BY updated_at,id LIMIT ?", (limit,)
+            "SELECT event_key,content,guest_name,provenance,attempts,updated_at,status FROM memory_outbox WHERE status IN ('pending','failed','sending') AND attempts < 5 ORDER BY updated_at,id LIMIT ?", (limit,)
         )]
     now = datetime.now(timezone.utc)
     eligible = []
@@ -112,7 +129,78 @@ def retry_pending_memories(limit: int = 20) -> list[dict]:
         wait_seconds = 60 if row["status"] == "sending" else 2 ** max(1, row["attempts"])
         if now - updated >= timedelta(seconds=wait_seconds):
             eligible.append(row)
-    return [store_event(row["content"], row["guest_name"], row["event_key"], retrying=True) for row in eligible]
+    retried = []
+    for row in eligible:
+        if not retryable_provenance(row["provenance"]):
+            with closing(connect()) as conn, conn:
+                conn.execute(
+                    "UPDATE memory_outbox SET status='suppressed',error=?,updated_at=? WHERE event_key=?",
+                    ("Source is no longer current; provider retry suppressed.", now.isoformat(), row["event_key"]),
+                )
+            continue
+        retried.append(store_event(row["content"], row["guest_name"], row["event_key"], retrying=True))
+    return retried
+
+
+def load_provenance(value) -> dict | None:
+    try:
+        provenance = json.loads(value or "{}") if isinstance(value, str) else value
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return provenance if isinstance(provenance, dict) else None
+
+
+def source_is_current(conn, provenance: dict) -> bool:
+    """Evaluate provenance against exact local state without trusting cloud text."""
+    kind = provenance.get("kind")
+    if kind == "complaint":
+        complaint_id = provenance.get("complaint_id")
+        row = conn.execute("SELECT status,updated_at FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+        superseded = conn.execute(
+            "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (complaint_id,)
+        ).fetchone()
+        return bool(row and not superseded and row["status"] != "cancelled"
+                    and row["updated_at"] == provenance.get("revision"))
+    if kind == "outcome":
+        row = conn.execute(
+            """SELECT c.status,c.updated_at FROM outcomes o JOIN complaints c ON c.id=o.complaint_id
+               WHERE o.id=? AND o.complaint_id=?""",
+            (provenance.get("outcome_id"), provenance.get("complaint_id")),
+        ).fetchone()
+        superseded = conn.execute(
+            "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (provenance.get("complaint_id"),)
+        ).fetchone()
+        return bool(row and not superseded and row["status"] != "cancelled"
+                    and row["updated_at"] == provenance.get("revision"))
+    if kind == "note":
+        return bool(conn.execute("SELECT 1 FROM staff_notes WHERE id=? AND guest_id=?",
+                                 (provenance.get("note_id"), provenance.get("guest_id"))).fetchone())
+    if kind == "guest":
+        row = conn.execute("SELECT preferences,needs,note FROM guests WHERE id=?",
+                           (provenance.get("guest_id"),)).fetchone()
+        return bool(row and provenance_fingerprint(row["preferences"], row["needs"], row["note"])
+                    == provenance.get("fingerprint"))
+    if kind == "task":
+        row = conn.execute("SELECT room,guest_id,description,deadline,status FROM tasks WHERE id=?",
+                           (provenance.get("task_id"),)).fetchone()
+        return bool(row and row["status"] in ("open", "awaiting_check")
+                    and provenance_fingerprint(row["room"], row["guest_id"], row["description"],
+                                                row["deadline"], row["status"])
+                    == provenance.get("fingerprint"))
+    return False
+
+
+def retryable_provenance(value) -> bool:
+    """Do not send a stale or unprovenanced operational event during retry."""
+    provenance = load_provenance(value)
+    if not provenance:
+        return False
+    # Corrections are intentionally retained only as audit context and are never
+    # returned as operational evidence.
+    if provenance.get("kind") == "correction":
+        return True
+    with closing(connect()) as conn:
+        return source_is_current(conn, provenance)
 
 
 def _current_provenance(event_key: str) -> bool:
@@ -123,35 +211,10 @@ def _current_provenance(event_key: str) -> bool:
         ).fetchone()
         if not source or source["status"] != "ready":
             return False
-        try:
-            provenance = json.loads(source["provenance"] or "{}")
-        except (TypeError, json.JSONDecodeError):
+        provenance = load_provenance(source["provenance"])
+        if provenance is None:
             return False
-        kind = provenance.get("kind")
-        if kind == "complaint":
-            complaint_id = provenance.get("complaint_id")
-            row = conn.execute("SELECT status,updated_at FROM complaints WHERE id=?", (complaint_id,)).fetchone()
-            superseded = conn.execute(
-                "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (complaint_id,)
-            ).fetchone()
-            return bool(row and not superseded and row["status"] != "cancelled"
-                        and row["updated_at"] == provenance.get("revision"))
-        if kind == "outcome":
-            row = conn.execute(
-                """SELECT c.status,c.updated_at FROM outcomes o JOIN complaints c ON c.id=o.complaint_id
-                   WHERE o.id=? AND o.complaint_id=?""",
-                (provenance.get("outcome_id"), provenance.get("complaint_id")),
-            ).fetchone()
-            superseded = conn.execute(
-                "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (provenance.get("complaint_id"),)
-            ).fetchone()
-            return bool(row and not superseded and row["status"] != "cancelled"
-                        and row["updated_at"] == provenance.get("revision"))
-        if kind == "note":
-            return bool(conn.execute("SELECT 1 FROM staff_notes WHERE id=? AND guest_id=?",
-                                     (provenance.get("note_id"), provenance.get("guest_id"))).fetchone())
-    # Corrections are provenance metadata, never current operational evidence.
-    return False
+        return source_is_current(conn, provenance)
 
 
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):

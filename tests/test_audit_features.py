@@ -1,4 +1,5 @@
 """Security and complaint-lifecycle regressions introduced by the UI/UX audit."""
+import json
 import os
 import secrets
 import tempfile
@@ -219,6 +220,40 @@ class AuditFeatureTests(unittest.TestCase):
             detail = self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()
             self.assertIn("worked", [row["result"] for row in detail["timeline"] if row["event_type"] == "outcome"])
 
+    def test_failed_verification_marks_the_repair_as_did_not_last(self):
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
+            complaint = self.client.post("/complaint", json={"text": "Room 204 AC not cooling", "memory_on": False}, headers=self.staff).json()
+            self.client.post("/outcome", json={
+                "complaint_id": complaint["complaint_id"], "action": "Cleared drain", "action_type": "repair",
+                "result": "worked", "result_note": "Awaiting guest confirmation", "memory_on": False,
+            }, headers=self.staff)
+            verified = self.client.post(f"/complaint/{complaint['complaint_id']}/verify", json={"verified": False, "memory_on": False}, headers=self.staff)
+        self.assertEqual(verified.json()["status"], "open")
+        detail = self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()
+        self.assertIn("did_not_last", [row["result"] for row in detail["timeline"] if row["event_type"] == "outcome"])
+
+    def test_verified_repair_creates_current_provenanced_memory(self):
+        from app.memory import _current_provenance
+
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.memory.retain", return_value=None):
+            complaint = self.client.post("/complaint", json={"text": "Room 204 AC not cooling"}, headers=self.staff).json()
+            self.client.post("/outcome", json={
+                "complaint_id": complaint["complaint_id"], "action": "Cleared drain", "action_type": "repair",
+                "result": "worked", "result_note": "Awaiting guest confirmation",
+            }, headers=self.staff)
+            verified = self.client.post(f"/complaint/{complaint['complaint_id']}/verify", json={"verified": True}, headers=self.staff)
+        self.assertEqual(verified.json()["status"], "resolved")
+        outcome_id = verified.json()["outcome_id"]
+        with closing(database.connect()) as conn:
+            event_key = conn.execute(
+                "SELECT event_key FROM memory_outbox WHERE event_key=?",
+                (f"{(1 << 122) + outcome_id:032x}",),
+            ).fetchone()
+        self.assertIsNotNone(event_key)
+        self.assertTrue(_current_provenance(event_key["event_key"]))
+
     def test_workaround_and_service_outcomes_cannot_use_repair_verification(self):
         extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
         with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
@@ -288,8 +323,19 @@ class AuditFeatureTests(unittest.TestCase):
     def test_outbox_retry_is_stable_and_bounded(self):
         from datetime import datetime, timedelta, timezone
         from app.memory import retry_pending_memories, store_event
+        with patch("app.memory.retain") as retain:
+            unprovenanced = store_event("Room 204; unprovenanced event.", event_key="c" * 32)
+        self.assertEqual(unprovenanced["memory_status"], "suppressed")
+        retain.assert_not_called()
+        revision = datetime.now(timezone.utc).isoformat()
+        with closing(database.connect()) as conn, conn:
+            complaint_id = conn.execute(
+                "INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Retry source','open',?)",
+                (revision,),
+            ).lastrowid
+        provenance = {"kind": "complaint", "complaint_id": complaint_id, "revision": revision}
         with patch("app.memory.retain", return_value="Memory save failed: TimeoutError. The record is saved in SQLite."):
-            failed = store_event("Room 204; complaint ac: still warm.", event_key="f" * 32)
+            failed = store_event("Room 204; complaint ac: still warm.", event_key="f" * 32, provenance=provenance)
         self.assertEqual(failed["memory_status"], "failed")
         with closing(database.connect()) as conn, conn:
             conn.execute("UPDATE memory_outbox SET updated_at=? WHERE event_key=?", ((datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat(), "f" * 32))
@@ -300,8 +346,9 @@ class AuditFeatureTests(unittest.TestCase):
             self.assertEqual(retain.call_count, 1)
             self.assertEqual(retry_pending_memories(), [])
         with closing(database.connect()) as conn, conn:
-            conn.execute("INSERT INTO memory_outbox(event_key,content,status,updated_at) VALUES (?,?,?,?)",
-                         ("e" * 32, "Room 204; delayed event.", "sending", datetime.now(timezone.utc).isoformat()))
+            conn.execute("INSERT INTO memory_outbox(event_key,content,provenance,status,updated_at) VALUES (?,?,?,?,?)",
+                         ("e" * 32, "[ShiftMemory event " + "e" * 32 + "] Room 204; delayed event.",
+                          json.dumps(provenance), "sending", datetime.now(timezone.utc).isoformat()))
         with patch("app.memory.retain", return_value=None) as retain:
             in_flight = store_event("Room 204; delayed event.", event_key="e" * 32)
             self.assertEqual(in_flight["memory_status"], "saving")
@@ -311,3 +358,22 @@ class AuditFeatureTests(unittest.TestCase):
         with patch("app.memory.retain", return_value=None) as retain:
             self.assertEqual(len(retry_pending_memories()), 1)
             self.assertEqual(retain.call_count, 1)
+        stale_revision = datetime.now(timezone.utc).isoformat()
+        with closing(database.connect()) as conn, conn:
+            stale_id = conn.execute(
+                "INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Stale retry source','open',?)",
+                (stale_revision,),
+            ).lastrowid
+        with patch("app.memory.retain", return_value="Memory save failed."):
+            store_event("Room 204; complaint ac: stale retry.", event_key="d" * 32,
+                        provenance={"kind": "complaint", "complaint_id": stale_id, "revision": stale_revision})
+        with closing(database.connect()) as conn, conn:
+            conn.execute("UPDATE complaints SET status='cancelled',updated_at=? WHERE id=?",
+                         (datetime.now(timezone.utc).isoformat(), stale_id))
+            conn.execute("UPDATE memory_outbox SET updated_at=? WHERE event_key=?",
+                         ((datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat(), "d" * 32))
+        with patch("app.memory.retain", return_value=None) as retain:
+            self.assertEqual(retry_pending_memories(), [])
+            retain.assert_not_called()
+        with closing(database.connect()) as conn:
+            self.assertEqual(conn.execute("SELECT status FROM memory_outbox WHERE event_key=?", ("d" * 32,)).fetchone()[0], "suppressed")

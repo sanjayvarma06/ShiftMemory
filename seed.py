@@ -1,5 +1,6 @@
 """Seed SQLite and optionally publish the fictional experience to Hindsight."""
 import argparse
+import json
 import os
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -8,10 +9,16 @@ from dotenv import load_dotenv
 from hindsight_client import Hindsight
 
 from app.database import connect, initialise
+from app.memory import provenance_fingerprint
 from app.privacy import redact_phones
 from app.sample_data import GUEST_DETAILS, HISTORY, OPEN_TASKS, ROOMS
 
 SEED_VERSION = "stage2-v1"
+
+
+def seed_event_key(index: int) -> str:
+    """Reserve a stable event-key range for provenance-verified seed history."""
+    return f"{(1 << 121) + index:032x}"
 
 
 def seed_sqlite(*, only_if_empty: bool = False, reset: bool = False):
@@ -80,9 +87,9 @@ def seed_sqlite(*, only_if_empty: bool = False, reset: bool = False):
             when = (now - timedelta(days=days)).isoformat()
             status = "awaiting_check" if result == "conflicting" else "closed"
             complaint_id = conn.execute(
-                """INSERT INTO complaints(room,guest_id,category,description,status,created_at)
-                   VALUES (?,?,?,?,?,?)""",
-                (room, guest_ids[name], category, issue, status, when),
+                """INSERT INTO complaints(room,guest_id,category,description,status,created_at,updated_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (room, guest_ids[name], category, issue, status, when, when),
             ).lastrowid
             conn.execute(
                 """INSERT INTO outcomes(complaint_id,action,action_type,result,staff_name,created_at)
@@ -120,7 +127,9 @@ def experience(guest_ids, now):
     """Use the same fictional history and IDs as SQLite."""
     items = []
 
-    def add(content, when):
+    def add(content, when, receipt=None):
+        if receipt:
+            content = f"[ShiftMemory event {receipt}] {content}"
         items.append({
             "content": redact_phones(content),
             "timestamp": when.astimezone().isoformat(),
@@ -128,21 +137,101 @@ def experience(guest_ids, now):
             "update_mode": "replace",
         })
 
-    for days, room, name, category, issue, action, kind, result in HISTORY:
+    for index, (days, room, name, category, issue, action, kind, result) in enumerate(HISTORY):
         when = now - timedelta(days=days)
         subject = f"In room {room}, guest ID {guest_ids[name]}"
-        add(f"{subject} reported {category}: {issue}. Demo reception logged the complaint.", when)
+        add(f"{subject} reported {category}: {issue}. Demo reception logged the complaint.",
+            when, seed_event_key(index * 2))
         add(f"For room {room}, guest ID {guest_ids[name]}, Demo reception recorded "
-            f"the {kind} action '{action}' for {category}. The result was '{result}'.", when)
-    for name, preferences, needs, note in GUEST_DETAILS:
+            f"the {kind} action '{action}' for {category}. The result was '{result}'.",
+            when, seed_event_key(index * 2 + 1))
+    history_count = len(HISTORY) * 2
+    for index, (name, preferences, needs, note) in enumerate(GUEST_DETAILS):
         add(f"Demo reception recorded that guest ID {guest_ids[name]} prefers "
-            f"{preferences}, has needs listed as {needs}, and has this staff note: {note}", now)
-    for room, name, description, minutes in OPEN_TASKS:
+            f"{preferences}, has needs listed as {needs}, and has this staff note: {note}",
+            now, seed_event_key(history_count + index))
+    for index, (room, name, description, minutes) in enumerate(OPEN_TASKS):
         place = f"room {room}" if room is not None else "an unassigned room"
         deadline = "at check-in" if minutes is None else (now + timedelta(minutes=minutes)).isoformat()
         add(f"Demo reception recorded an open task for guest ID {guest_ids[name]} in "
-            f"{place}: {description}. Deadline: {deadline}.", now)
+            f"{place}: {description}. Deadline: {deadline}.",
+            now, seed_event_key(history_count + len(GUEST_DETAILS) + index))
     return items
+
+
+def record_seed_provenance(conn, now, guest_ids, items):
+    """Link retained seed complaint/outcome sentences to authoritative SQLite rows.
+
+    Existing cloud records have no reliable provenance and therefore remain
+    suppressed.  New, freshly seeded rehearsal banks carry stable markers and
+    local outbox rows so their fictional repair history can be recalled safely.
+    """
+    saved_at = datetime.now().astimezone().isoformat()
+    for index, (days, room, name, category, issue, action, kind, _result) in enumerate(HISTORY):
+        when = (now - timedelta(days=days)).isoformat()
+        source = conn.execute(
+            """SELECT c.id complaint_id,c.updated_at,o.id outcome_id
+               FROM complaints c JOIN outcomes o ON o.complaint_id=c.id
+               WHERE c.room=? AND c.guest_id=? AND c.category=? AND c.description=?
+                 AND c.created_at=? AND o.action=? AND o.action_type=? AND o.created_at=?
+               ORDER BY c.id DESC,o.id DESC LIMIT 1""",
+            (room, guest_ids[name], category, issue, when, action, kind, when),
+        ).fetchone()
+        if source is None:
+            raise RuntimeError("Seed provenance source was not found in SQLite.")
+        entries = (
+            (seed_event_key(index * 2), items[index * 2]["content"], {
+                "kind": "complaint", "complaint_id": source["complaint_id"],
+                "revision": source["updated_at"],
+            }),
+            (seed_event_key(index * 2 + 1), items[index * 2 + 1]["content"], {
+                "kind": "outcome", "complaint_id": source["complaint_id"],
+                "outcome_id": source["outcome_id"], "revision": source["updated_at"],
+            }),
+        )
+        for event_key, content, provenance in entries:
+            conn.execute(
+                """INSERT OR IGNORE INTO memory_outbox(event_key,content,provenance,receipt,status,attempts,updated_at)
+                   VALUES (?,?,?,?, 'ready', 1, ?)""",
+                (event_key, content, json.dumps(provenance, sort_keys=True), event_key, saved_at),
+            )
+    history_count = len(HISTORY) * 2
+    for index, (name, _preferences, _needs, _note) in enumerate(GUEST_DETAILS):
+        guest = conn.execute("SELECT id,preferences,needs,note FROM guests WHERE id=?", (guest_ids[name],)).fetchone()
+        if guest is None:
+            raise RuntimeError("Seed guest provenance source was not found in SQLite.")
+        provenance = {
+            "kind": "guest", "guest_id": guest["id"],
+            "fingerprint": provenance_fingerprint(guest["preferences"], guest["needs"], guest["note"]),
+        }
+        event_key = seed_event_key(history_count + index)
+        conn.execute(
+            """INSERT OR IGNORE INTO memory_outbox(event_key,content,provenance,receipt,status,attempts,updated_at)
+               VALUES (?,?,?,?, 'ready', 1, ?)""",
+            (event_key, items[history_count + index]["content"], json.dumps(provenance, sort_keys=True), event_key, saved_at),
+        )
+    task_offset = history_count + len(GUEST_DETAILS)
+    for index, (room, name, description, minutes) in enumerate(OPEN_TASKS):
+        deadline = "at check-in" if minutes is None else (now + timedelta(minutes=minutes)).isoformat()
+        task = conn.execute(
+            """SELECT id,room,guest_id,description,deadline,status FROM tasks
+               WHERE room IS ? AND guest_id=? AND description=? AND deadline=?
+               ORDER BY id DESC LIMIT 1""",
+            (room, guest_ids[name], description, deadline),
+        ).fetchone()
+        if task is None:
+            raise RuntimeError("Seed task provenance source was not found in SQLite.")
+        provenance = {
+            "kind": "task", "task_id": task["id"],
+            "fingerprint": provenance_fingerprint(task["room"], task["guest_id"], task["description"],
+                                                    task["deadline"], task["status"]),
+        }
+        event_key = seed_event_key(task_offset + index)
+        conn.execute(
+            """INSERT OR IGNORE INTO memory_outbox(event_key,content,provenance,receipt,status,attempts,updated_at)
+               VALUES (?,?,?,?, 'ready', 1, ?)""",
+            (event_key, items[task_offset + index]["content"], json.dumps(provenance, sort_keys=True), event_key, saved_at),
+        )
 
 
 def seed_memory(now):
@@ -163,6 +252,7 @@ def seed_memory(now):
             result = client.retain_batch(bank_id=bank_id, items=items, retain_async=False)
         if not result.success or result.items_count != len(items):
             raise RuntimeError("Hindsight did not confirm the complete sample batch.")
+        record_seed_provenance(conn, now, guest_ids, items)
         conn.execute("INSERT INTO memory_seed VALUES (?,?)", key)
         return True
 

@@ -14,7 +14,7 @@ This branch adds an authenticated operations workflow. It is still a fictional d
 
 The complaint lifecycle is **Draft → Open → In progress → Awaiting verification → Resolved**. A complaint can be amended, cancelled with a reason, or reopened. Cancellation is an auditable state rather than a deletion, and cancelled complaints are excluded from active briefing work. The Today shift selector assigns newly logged work to Morning, Evening, or Night and filters that shift's active queue; older unassigned records remain visible to every shift until handled.
 
-SQLite remains the source of operational facts. Hindsight is used for supporting experience evidence only. Memory OFF suppresses Hindsight retain/recall/reflect calls while preserving local complaint, guest, room, and briefing workflows. Failed retains are stored in a local retryable outbox; do not retry against a production bank without an approved operational process.
+SQLite remains the source of operational facts. Hindsight is used for supporting experience evidence only. Memory OFF suppresses Hindsight retain/recall/reflect calls while preserving local complaint, guest, room, and briefing workflows. Failed retains are stored in a bounded local outbox and are retried only while their locally provenanced source remains current; stale or unprovenanced retries are suppressed. Do not retry against a production bank without an approved operational process.
 
 `database.initialise()` applies additive SQLite migrations automatically. Run the test suite with the project virtual environment; it uses temporary SQLite databases and mocked provider boundaries:
 
@@ -63,7 +63,7 @@ Open `http://127.0.0.1:8000/`. The health route at `/health` should return `{"st
 
 1. In Hindsight Cloud, create a memory bank with a unique ID, for example `shiftmemory-final-your-initials-20261217`. Use the ID, not its display name.
 2. Set `BANK_ID` to that ID in local `.env`. Use a clean SQLite file when preparing a new public demo so guest IDs match the freshly deployed fixture. In PowerShell you can choose one with `$env:SHIFTMEMORY_DB_PATH = Join-Path $env:TEMP 'shiftmemory-final-demo.db'`. Choose a filename you have not used before.
-3. Run `& .\.venv\Scripts\python.exe seed.py --memory`. This loads SQLite as needed and inserts 85 fictional experience items in a real Hindsight batch. A second run against the same SQLite file and bank should report that Hindsight sample data is already seeded.
+3. Run `& .\.venv\Scripts\python.exe seed.py --memory`. This loads SQLite as needed and inserts 85 fictional experience items in a real Hindsight batch. Every freshly seeded item is linked to a local provenance marker, so it can be recalled safely by operational workflows. A second run against the same SQLite file and bank should report that Hindsight sample data is already seeded.
 4. Set the same `BANK_ID` on Render for the final service. Render creates the same SQLite fixtures on first startup. It does not send a Hindsight seed batch on startup.
 5. To verify ingestion before a demo, ask about room 204 with Memory ON and check for Hindsight evidence. Room 304 should have no matching history before Demo B starts.
 

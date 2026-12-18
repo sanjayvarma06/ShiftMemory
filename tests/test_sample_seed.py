@@ -61,6 +61,7 @@ class SampleSeedTests(unittest.TestCase):
                 SELECT COUNT(*) FROM outcomes o LEFT JOIN complaints c ON c.id=o.complaint_id
                 WHERE c.id IS NULL
             """).fetchone()[0], 0)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_memory_batch_and_bank_version_marker(self):
         now = seed.seed_sqlite()
@@ -89,8 +90,25 @@ class SampleSeedTests(unittest.TestCase):
                 for row in conn.execute("SELECT name,phone FROM guests"):
                     self.assertNotIn(row["name"], payload)
                     self.assertNotIn(row["phone"], payload)
+                self.assertEqual(conn.execute(
+                    "SELECT COUNT(*) FROM memory_outbox WHERE status='ready'"
+                ).fetchone()[0], 85)
                 self.assertEqual(tuple(conn.execute("SELECT * FROM memory_seed").fetchone()),
                                  ("isolated-test", seed.SEED_VERSION))
+
+        class FakeSDK:
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def recall(self, **_):
+                return SimpleNamespace(chunks={}, results=[
+                    SimpleNamespace(chunk_id="seed", text=args["items"][0]["content"])
+                ])
+
+        from app.memory import recall_evidence
+        with patch("app.memory.client_settings", return_value=(FakeSDK(), "isolated-test")):
+            recalled = recall_evidence("Room 204 AC history", rooms=(204,), category="ac")
+        self.assertEqual(recalled["memory_status"], "ready")
+        self.assertEqual(recalled["memories"], [args["items"][0]["content"]])
 
     def test_legacy_and_iso_deadlines_and_stage_one_health(self):
         soon = (datetime.now() + timedelta(minutes=45)).isoformat()
