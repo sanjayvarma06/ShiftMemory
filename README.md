@@ -10,8 +10,9 @@ This branch adds an authenticated operations workflow. It is still a fictional d
 - Send the appropriate token as `Authorization: Bearer <token>`. Staff can use operational routes; only an administrator can reset a demo.
 - Reset additionally requires `SHIFTMEMORY_DEMO_MODE=true` in `protected_demo`; production never enables it. It restores local SQLite fixtures only and never changes a Hindsight bank.
 - Development defaults are deliberately local-demo only. Do not expose a development service to the internet.
+- Authentication is deliberately static bearer-token role authentication for this fictional demo. Before real hotel operations, replace it with named staff accounts, token rotation/revocation, and auditable identity management.
 
-The complaint lifecycle is **Draft → Open → In progress → Awaiting verification → Resolved**. A complaint can be amended, cancelled with a reason, or reopened. Cancellation is an auditable state rather than a deletion, and cancelled complaints are excluded from active briefing work.
+The complaint lifecycle is **Draft → Open → In progress → Awaiting verification → Resolved**. A complaint can be amended, cancelled with a reason, or reopened. Cancellation is an auditable state rather than a deletion, and cancelled complaints are excluded from active briefing work. The Today shift selector assigns newly logged work to Morning, Evening, or Night and filters that shift's active queue; older unassigned records remain visible to every shift until handled.
 
 SQLite remains the source of operational facts. Hindsight is used for supporting experience evidence only. Memory OFF suppresses Hindsight retain/recall/reflect calls while preserving local complaint, guest, room, and briefing workflows. Failed retains are stored in a local retryable outbox; do not retry against a production bank without an approved operational process.
 
@@ -79,7 +80,8 @@ Reception page  -->  FastAPI  -->  SQLite (rooms, guests, complaints, deadlines,
 ```
 
 - **Retain** stores experience after a complaint, repair attempt and outcome, or staff note has been saved to SQLite. For example, an AC repair record includes the room, guest ID when known, action, outcome, staff name and timestamp. The UI checks a tagged receipt and reports when the memory is recallable.
-- **Recall** searches by room and issue category, or by guest ID, before historical advice. Matching Hindsight source text appears separately from SQLite records. A retrieval failure is shown as a failure.
+- **Recall** searches by room and issue category, or by guest ID, before historical advice. New retained events include a local provenance marker and are used only when their SQLite source remains current. Untagged legacy cloud material and correction records are labelled unverified historical memory and are never used as current operational facts or reflection input.
+- Cancellation and amendment do not physically delete Hindsight cloud records. They update authoritative SQLite state and suppress obsolete tagged evidence on future recalls.
 - **Reflect** adds an interpretation for recurring-fault questions when Hindsight returns supporting facts. For example, a question about room 204's recurring AC fault can use earlier reset outcomes. The app computes warning thresholds and room eligibility from SQLite.
 - **Memory OFF** suppresses Hindsight retain, recall, and reflect calls only. SQLite-backed room history, guest notes/preferences, briefing, and room suggestions remain available.
 - Outbound text is scrubbed for phone numbers and configured keys. Hindsight uses guest IDs in place of known guest names. Use only fictional data in this public demo.

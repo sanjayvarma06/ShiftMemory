@@ -37,7 +37,11 @@ def seed_sqlite(*, only_if_empty: bool = False, reset: bool = False):
         names = sorted({row[2] for row in HISTORY} | {row[1] for row in OPEN_TASKS})
         if reset:
             # Preserve IDs for fixture guests already referenced by cloud memories.
-            for table in ("staff_notes", "outcomes", "complaints", "tasks", "rooms", "sample_seed"):
+            # Event tables reference their parent operational rows with RESTRICT.
+            # Delete dependants first while the enclosing IMMEDIATE transaction still
+            # guarantees all-or-nothing reset semantics.
+            for table in ("task_events", "complaint_events", "staff_notes", "outcomes",
+                          "tasks", "complaints", "rooms", "sample_seed"):
                 conn.execute(f"DELETE FROM {table}")
             guest_slots = ",".join("?" for _ in names)
             conn.execute(f"DELETE FROM guests WHERE name NOT IN ({guest_slots})", names)

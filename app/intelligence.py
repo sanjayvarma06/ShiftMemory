@@ -15,7 +15,8 @@ from .rules import CONFIRMED, fault_states
 from .security import Principal, current_principal
 
 router = APIRouter()
-OFF = {"memory_status": "off", "memories": []}
+OFF = {"memory_status": "off", "memories": [], "historical_memories": []}
+SHIFTS = ("Morning", "Evening", "Night")
 ISSUES = {
     "ac": r"\bac\b|air condition|cooling|dripping",
     "wifi": r"wi[- ]?fi|internet|router",
@@ -28,6 +29,7 @@ class RoomRequest(BaseModel):
     text: str = Field(default="", max_length=600)
     guest_id: int | None = None
     memory_on: bool = True
+    shift: Literal["Morning", "Evening", "Night"] | None = None
 
 class AskRequest(RoomRequest):
     intent: Literal["pending", "room", "guest", "repeat", "recommend", "why"] | None = None
@@ -111,6 +113,7 @@ def add_note(item: NoteRequest, _: Principal = Depends(current_principal)):
     memory = store_event(
         f"Guest ID {item.guest_id}: staff note by {_.name}: {item.text}",
         event_key=f"{(1 << 126) + note_id:032x}",
+        provenance={"kind": "note", "guest_id": item.guest_id, "note_id": note_id},
     ) if item.memory_on else {}
     return {"saved": True, "note_id": note_id, **memory}
 
@@ -151,13 +154,14 @@ def recommend(item: RoomRequest, _: Principal = Depends(current_principal)):
     query = f"Room recommendations for {request}. Recent hotel faults and repairs for {scope}."
     if guest:
         query += f" Guest ID {guest['id']} preferences."
-    memory = recall_evidence(query, rooms=relevant) if relevant else {"memories": [], "memory_status": "no_history"}
+    memory = recall_evidence(query, rooms=relevant) if relevant else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
     if guest:
         preferences = recall_evidence(
             f"Guest ID {guest['id']} preferences, accessibility and past room experiences.",
             guest_id=guest["id"],
         )
         memory["memories"] += preferences["memories"]
+        memory["historical_memories"] = memory.get("historical_memories", []) + preferences.get("historical_memories", [])
         if preferences["memory_status"] == "failed":
             memory.update(memory_status="failed", memory_error=preferences["memory_error"])
         elif memory["memories"] and memory["memory_status"] != "failed":
@@ -208,6 +212,7 @@ def room_history(room, category=None, guest_id=None, current_id=None, memory_on=
         guest_memory = recall_evidence(f"Guest ID {guest_id}: room {room} {category or ''} complaint history.",
                                        guest_id=guest_id)
         memory["memories"] += guest_memory["memories"]
+        memory["historical_memories"] = memory.get("historical_memories", []) + guest_memory.get("historical_memories", [])
         if guest_memory["memory_status"] == "failed":
             memory.update(memory_status="failed", memory_error=guest_memory["memory_error"])
         elif memory["memories"] and memory["memory_status"] != "failed":
@@ -216,10 +221,16 @@ def room_history(room, category=None, guest_id=None, current_id=None, memory_on=
             "faults": states, "conflicts": conflicting, **memory}
 
 
-def pending():
+def pending(shift=None):
+    if shift is not None and shift not in SHIFTS:
+        raise HTTPException(422, "Unknown shift.")
     with closing(connect()) as conn:
-        items = [dict(row) for row in conn.execute("SELECT *, 'task' kind FROM tasks")]
-        items.extend(dict(row) for row in conn.execute("SELECT *, 'complaint' kind FROM complaints"))
+        items = [dict(row) for row in conn.execute(
+            "SELECT *, 'task' kind FROM tasks WHERE ? IS NULL OR shift IS NULL OR shift=?", (shift, shift)
+        )]
+        items.extend(dict(row) for row in conn.execute(
+            "SELECT *, 'complaint' kind FROM complaints WHERE ? IS NULL OR shift IS NULL OR shift=?", (shift, shift)
+        ))
     return group_briefing(items, datetime.now())
 
 
@@ -260,7 +271,7 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
                             else "No repeat faults meet the threshold."),
                       "faults": warnings, **OFF}
             if intent == "pending":
-                result["briefing"] = pending()
+                result["briefing"] = pending(item.shift)
             return result
         room_details = next((row for row in rooms() if row["number"] == room), None) if room else None
         return {"answer": "Memory is off. Only current room details are shown.", "room_details": room_details, **OFF}
@@ -279,12 +290,12 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
         warnings = [state for state in recorded_faults() if state["warning"]]
         scope = tuple(sorted({state["room"] for state in warnings}))
         query = "Recurring hotel faults and failed repairs in " + ", ".join(f"room {n}" for n in scope)
-        memory = recall_evidence(query, rooms=scope) if scope else {"memories": [], "memory_status": "no_history"}
+        memory = recall_evidence(query, rooms=scope) if scope else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
         result = {"answer": "Current work and repeat-fault warnings are shown below." if intent == "pending"
                   else ("Repeat-fault warnings and their evidence are shown below." if warnings
                         else "No repeat faults meet the threshold."), "faults": warnings, **memory}
         if intent == "pending":
-            result["briefing"] = pending()
+            result["briefing"] = pending(item.shift)
         elif memory["memories"]:
             result.update(reflect_pattern(query, memory["memories"]))
         return result

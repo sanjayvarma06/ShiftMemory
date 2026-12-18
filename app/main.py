@@ -26,6 +26,8 @@ from .complaints import event, timeline
 from .security import Principal, current_principal, demo_mode, require_admin, require_security_configuration
 from seed import seed_sqlite
 
+SHIFTS = ("Morning", "Evening", "Night")
+
 app.include_router(router)
 rate_limit = RateLimit()
 METERED = {"/complaint", "/outcome", "/note", "/ask", "/recommend-room", "/reset"}
@@ -81,18 +83,25 @@ def retain_complaint(row, staff_name, guest_name=None):
     )
 
 
+def room_exists(conn, room: int | None) -> bool:
+    return bool(room and conn.execute("SELECT 1 FROM rooms WHERE number=?", (room,)).fetchone())
+
+
 @app.post("/complaint")
 def complaint(item: ComplaintInput, _: Principal = Depends(current_principal)) -> dict:
     staff_name = _.name
     now = datetime.now()
     with closing(connect()) as conn, conn:
+        # Claim the idempotency key before extraction so concurrent duplicate
+        # submissions return the existing record rather than a unique-index 500.
+        conn.execute("BEGIN IMMEDIATE")
         if item.idempotency_key:
             existing = conn.execute("SELECT id,status FROM complaints WHERE idempotency_key=?", (item.idempotency_key,)).fetchone()
             if existing:
                 return {"saved": True, "duplicate": True, "complaint_id": existing["id"], "status": existing["status"]}
         complaint_id = conn.execute(
-            """INSERT INTO complaints(category,description,status,created_at,updated_at,idempotency_key)
-               VALUES ('other',?,'draft',?,?,?)""", (item.text, now.isoformat(), now.isoformat(), item.idempotency_key)
+            """INSERT INTO complaints(category,description,status,shift,created_at,updated_at,idempotency_key)
+               VALUES ('other',?,'draft',?,?,?,?)""", (item.text, item.shift, now.isoformat(), now.isoformat(), item.idempotency_key)
         ).lastrowid
         event(conn, complaint_id, "draft_created", staff_name, {"source": "free_text"})
     try:
@@ -109,6 +118,8 @@ def complaint(item: ComplaintInput, _: Principal = Depends(current_principal)) -
     parsed = parse_deadline(extracted.deadline, now)
     deadline = parsed.isoformat() if parsed else extracted.deadline
     with closing(connect()) as conn, conn:
+        if extracted.room and not room_exists(conn, extracted.room):
+            missing.append("valid room")
         guest = conn.execute(
             "SELECT id FROM guests WHERE name=? COLLATE NOCASE", (extracted.guest_name,)
         ).fetchone()
@@ -128,7 +139,7 @@ def complaint(item: ComplaintInput, _: Principal = Depends(current_principal)) -
     advice = room_history(row["room"], row["category"], row["guest_id"], current_id=complaint_id) if item.memory_on else None
     memory = store_event(
         f"Room {row['room']}; guest ID {row['guest_id'] or 'unknown'}; complaint {row['category']}: {row['description']}; staff {staff_name}.",
-        extracted.guest_name, f"{complaint_id:032x}") if item.memory_on else {}
+        extracted.guest_name, f"{complaint_id:032x}", provenance={"kind": "complaint", "complaint_id": complaint_id, "revision": row["updated_at"]}) if item.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "status": "open", "memory_message": None,
             "extracted": extracted.model_dump(), "advice": advice, **memory}
 
@@ -140,10 +151,12 @@ def complete_fallback(complaint_id: int, details: ComplaintDetails, _: Principal
         previous = conn.execute("SELECT description FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if previous is None:
             raise HTTPException(404, "Complaint not found")
+        if not room_exists(conn, details.room):
+            raise HTTPException(422, "Room not found. Keep this complaint as a draft and correct the room number.")
         cursor = conn.execute(
             """UPDATE complaints SET room=?,category=?,description=?,promise=COALESCE(?,promise),
-               deadline=COALESCE(?,deadline),status='open',updated_at=? WHERE id=? AND status='draft'""",
-            (details.room, details.category, details.description, details.promise, details.deadline, datetime.now().isoformat(), complaint_id),
+               deadline=COALESCE(?,deadline),shift=COALESCE(?,shift),status='open',updated_at=? WHERE id=? AND status='draft'""",
+            (details.room, details.category, details.description, details.promise, details.deadline, details.shift, datetime.now().isoformat(), complaint_id),
         )
         if not cursor.rowcount:
             raise HTTPException(409, "This complaint has already been completed.")
@@ -151,7 +164,7 @@ def complete_fallback(complaint_id: int, details: ComplaintDetails, _: Principal
         event(conn, complaint_id, "submitted", staff_name,
               {"from": "draft", "previous_description": previous["description"]})
     memory = store_event(f"Room {row['room']}; complaint {row['category']}: {row['description']}; staff {staff_name}.",
-                         event_key=f"{complaint_id:032x}") if details.memory_on else {}
+                         event_key=f"{complaint_id:032x}", provenance={"kind": "complaint", "complaint_id": complaint_id, "revision": row["updated_at"]}) if details.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "memory_message": None, **memory}
 
 
@@ -167,20 +180,23 @@ def outcome(item: OutcomeInput, _: Principal = Depends(current_principal)) -> di
         if complaint["status"] in ("cancelled", "resolved"):
             raise HTTPException(409, "Reopen this complaint before recording an outcome.")
         result = "worked_not_verified" if item.result in ("worked", "Awaiting check") else item.result
+        revision = datetime.now().isoformat()
         cursor = conn.execute(
             """INSERT INTO outcomes(complaint_id,action,action_type,result,result_note,staff_name)
                VALUES (?,?,?,?,?,?)""",
             (item.complaint_id, item.action, item.action_type, result, item.result_note, staff_name),
         )
-        next_status = "in_progress" if result in ("failed", "did_not_last", "conflicting") else "awaiting_verification"
-        conn.execute("UPDATE complaints SET status=?,updated_at=? WHERE id=?", (next_status, datetime.now().isoformat(), item.complaint_id))
+        eligible_for_repair_verification = item.action_type == "repair" and result == "worked_not_verified"
+        next_status = "awaiting_verification" if eligible_for_repair_verification else "in_progress"
+        conn.execute("UPDATE complaints SET status=?,updated_at=? WHERE id=?", (next_status, revision, item.complaint_id))
         event(conn, item.complaint_id, "outcome_recorded", staff_name, {"result": result, "next_status": next_status})
     memory = {}
     if item.memory_on:
         memory = store_event(
             f"Room {complaint['room']}; guest ID {complaint['guest_id'] or 'unknown'}; "
             f"{complaint['category']} action {item.action}; type {item.action_type}; "
-            f"result {result}; staff {staff_name}.", event_key=f"{(1 << 127) + cursor.lastrowid:032x}"
+            f"result {result}; staff {staff_name}.", event_key=f"{(1 << 127) + cursor.lastrowid:032x}",
+            provenance={"kind": "outcome", "complaint_id": item.complaint_id, "outcome_id": cursor.lastrowid, "revision": revision}
         )
     return {"saved": True, "outcome_id": cursor.lastrowid, "memory_message": None, **memory}
 
@@ -218,6 +234,8 @@ def amend_complaint(complaint_id: int, item: ComplaintUpdate, _: Principal = Dep
         row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if not row: raise HTTPException(404, "Complaint not found")
         if row["status"] == "cancelled": raise HTTPException(409, "Cancelled complaints cannot be amended; reopen first.")
+        if "room" in values and not room_exists(conn, values["room"]):
+            raise HTTPException(422, "Room not found.")
         sets = ",".join(f"{key}=?" for key in values) + ",updated_at=?"
         conn.execute(f"UPDATE complaints SET {sets} WHERE id=?", (*values.values(), datetime.now().isoformat(), complaint_id))
         correction_event = event(conn, complaint_id, "amended", _.name,
@@ -229,6 +247,7 @@ def amend_complaint(complaint_id: int, item: ComplaintUpdate, _: Principal = Dep
             f"Room {current['room']}; complaint {current['category']}; correction for complaint {complaint_id}: "
             f"authoritative SQLite details were amended; do not treat earlier recalled wording as current. Staff {_.name}.",
             event_key=f"{(1 << 124) + correction_event:032x}",
+            provenance={"kind": "correction", "complaint_id": complaint_id, "revision": current["updated_at"]},
         ))
     return result
 
@@ -256,6 +275,7 @@ def cancel_complaint(complaint_id: int, item: CancelInput, _: Principal = Depend
         f"Room {row['room']}; complaint {row['category']}; cancellation for complaint {complaint_id}: "
         f"cancelled in authoritative SQLite; do not present earlier complaint evidence as current. Staff {_.name}.",
         event_key=f"{(1 << 125) + correction_event:032x}",
+        provenance={"kind": "correction", "complaint_id": complaint_id},
     ) if item.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "status": "cancelled", **memory}
 
@@ -276,10 +296,16 @@ def verify_complaint(complaint_id: int, item: VerifyInput, _: Principal = Depend
     with closing(connect()) as conn, conn:
         row = conn.execute("SELECT status FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if not row: raise HTTPException(404, "Complaint not found")
-        if row["status"] != "awaiting_verification": raise HTTPException(409, "Complaint is not awaiting verification.")
+        if row["status"] != "awaiting_verification": raise HTTPException(409, "Complaint is not awaiting repair verification.")
+        eligible = conn.execute(
+            "SELECT id FROM outcomes WHERE complaint_id=? AND action_type='repair' AND result='worked_not_verified' ORDER BY id DESC LIMIT 1",
+            (complaint_id,),
+        ).fetchone()
+        if not eligible:
+            raise HTTPException(409, "No repair outcome is awaiting verification.")
         status = "resolved" if item.verified else "open"
         if item.verified:
-            conn.execute("UPDATE outcomes SET result='worked' WHERE id=(SELECT id FROM outcomes WHERE complaint_id=? AND result='worked_not_verified' ORDER BY id DESC LIMIT 1)", (complaint_id,))
+            conn.execute("UPDATE outcomes SET result='worked' WHERE id=?", (eligible["id"],))
         conn.execute("UPDATE complaints SET status=?,updated_at=? WHERE id=?", (status, datetime.now().isoformat(), complaint_id))
         event(conn, complaint_id, "verified" if item.verified else "verification_failed", _.name)
     return {"saved": True, "complaint_id": complaint_id, "status": status}
@@ -290,7 +316,7 @@ def create_task(item: TaskInput, _: Principal = Depends(current_principal)) -> d
     with closing(connect()) as conn, conn:
         complaint = None
         if item.complaint_id:
-            complaint = conn.execute("SELECT room,guest_id,status FROM complaints WHERE id=?", (item.complaint_id,)).fetchone()
+            complaint = conn.execute("SELECT room,guest_id,status,shift FROM complaints WHERE id=?", (item.complaint_id,)).fetchone()
             if not complaint:
                 raise HTTPException(404, "Complaint not found")
             if complaint["status"] in ("cancelled", "resolved"):
@@ -299,15 +325,18 @@ def create_task(item: TaskInput, _: Principal = Depends(current_principal)) -> d
                 raise HTTPException(422, "A linked task must use the complaint room.")
             if item.guest_id is not None and item.guest_id != complaint["guest_id"]:
                 raise HTTPException(422, "A linked task must use the complaint guest.")
+            if item.shift is not None and item.shift != complaint["shift"]:
+                raise HTTPException(422, "A linked task must use the complaint shift.")
         room = complaint["room"] if complaint else item.room
         guest_id = complaint["guest_id"] if complaint else item.guest_id
+        shift = complaint["shift"] if complaint else item.shift
         if room is not None and not conn.execute("SELECT 1 FROM rooms WHERE number=?", (room,)).fetchone():
             raise HTTPException(422, "Room not found.")
         if guest_id is not None and not conn.execute("SELECT 1 FROM guests WHERE id=?", (guest_id,)).fetchone():
             raise HTTPException(422, "Guest not found.")
         task_id = conn.execute(
-            "INSERT INTO tasks(complaint_id,room,guest_id,description,deadline,status,assigned_to,created_at) VALUES (?,?,?,?,?,'open',?,?)",
-            (item.complaint_id, room, guest_id, item.description, item.deadline, _.name, datetime.now().isoformat()),
+            "INSERT INTO tasks(complaint_id,room,guest_id,description,deadline,status,shift,assigned_to,created_at) VALUES (?,?,?,?,?,'open',?,?,?)",
+            (item.complaint_id, room, guest_id, item.description, item.deadline, shift, _.name, datetime.now().isoformat()),
         ).lastrowid
         conn.execute("INSERT INTO task_events(task_id,event_type,staff_name,detail,created_at) VALUES (?,?,?,?,?)",
                      (task_id, "created", _.name, "{}", datetime.now().isoformat()))
@@ -362,16 +391,20 @@ def list_tasks(status: str | None = None, _: Principal = Depends(current_princip
 
 
 @app.get("/briefing")
-def briefing(include_faults: bool = False, memory_on: bool = True,
+def briefing(include_faults: bool = False, memory_on: bool = True, shift: str | None = None,
              _: Principal = Depends(current_principal)) -> dict:
+    if shift is not None and shift not in SHIFTS:
+        raise HTTPException(422, "Unknown shift.")
     with closing(connect()) as conn:
         tasks = conn.execute(
             """SELECT t.*,g.name guest_name,'task' kind FROM tasks t
-               LEFT JOIN guests g ON g.id=t.guest_id WHERE t.status IN ('open','awaiting_check')"""
+               LEFT JOIN guests g ON g.id=t.guest_id WHERE t.status IN ('open','awaiting_check')
+               AND (? IS NULL OR t.shift IS NULL OR t.shift=?)""", (shift, shift)
         )
         complaints = conn.execute(
             """SELECT *, 'complaint' kind FROM complaints
-               WHERE status IN ('open','in_progress','awaiting_verification','awaiting_check')"""
+               WHERE status IN ('open','in_progress','awaiting_verification','awaiting_check')
+               AND (? IS NULL OR shift IS NULL OR shift=?)""", (shift, shift)
         )
         items = [dict(row) for row in (*tasks, *complaints)]
     result = group_briefing(items, datetime.now())

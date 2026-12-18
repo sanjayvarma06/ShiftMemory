@@ -26,7 +26,11 @@ class DeliveryTests(unittest.TestCase):
             with closing(database.connect()) as conn, conn:
                 guest = conn.execute("SELECT id FROM guests WHERE name='Mr. Rao'").fetchone()[0]
                 conn.execute("INSERT INTO staff_notes(guest_id,text,staff_name) VALUES (?, 'local note', 'Test')", (guest,))
-                conn.execute("INSERT INTO complaints(room,category,description) VALUES (304,'ac','local complaint')")
+                complaint_id = conn.execute("INSERT INTO complaints(room,category,description) VALUES (304,'ac','local complaint')").lastrowid
+                conn.execute("INSERT INTO outcomes(complaint_id,action,action_type,result) VALUES (?, 'Checked unit', 'repair', 'failed')", (complaint_id,))
+                conn.execute("INSERT INTO complaint_events(complaint_id,event_type,staff_name) VALUES (?, 'created', 'Test')", (complaint_id,))
+                task_id = conn.execute("INSERT INTO tasks(complaint_id,room,description) VALUES (?,304,'local task')", (complaint_id,)).lastrowid
+                conn.execute("INSERT INTO task_events(task_id,event_type,staff_name) VALUES (?, 'created', 'Test')", (task_id,))
                 conn.execute("UPDATE rooms SET status='occupied' WHERE number=308")
                 conn.execute("INSERT INTO memory_seed VALUES ('retained-bank','stage2-v1')")
             self.assertEqual(client.post("/reset", json={"confirm": False}, headers=auth).status_code, 400)

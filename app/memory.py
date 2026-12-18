@@ -2,6 +2,7 @@
 from __future__ import annotations
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import re
 from uuid import uuid4
@@ -11,6 +12,8 @@ from dotenv import load_dotenv
 
 from .database import connect
 from .privacy import redact_outbound
+
+EVENT_MARKER = re.compile(r"\[ShiftMemory event ([0-9a-f]{32})\]", re.I)
 
 
 def client_settings():
@@ -52,7 +55,7 @@ def retain(content: str, receipt: str | None = None) -> str | None:
 
 
 def store_event(content: str, guest_name: str | None = None, event_key: str | None = None,
-                *, retrying: bool = False) -> dict:
+                *, retrying: bool = False, provenance: dict | None = None) -> dict:
     """Persist a retryable local outbox record before retaining an external memory.
 
     A stable receipt is also the Hindsight tag, so retrying an interrupted request does
@@ -60,20 +63,24 @@ def store_event(content: str, guest_name: str | None = None, event_key: str | No
     """
     receipt = event_key or uuid4().hex
     safe_content = private_text(content, guest_name)
+    if not EVENT_MARKER.search(safe_content):
+        safe_content = f"[ShiftMemory event {receipt}] {safe_content}"
+    provenance_json = json.dumps(provenance or {}, sort_keys=True)
     with closing(connect()) as conn, conn:
         # Serialize event-key claim so concurrent retries cannot both retain it.
         conn.execute("BEGIN IMMEDIATE")
-        existing = conn.execute("SELECT status,receipt,error FROM memory_outbox WHERE event_key=?", (receipt,)).fetchone()
+        existing = conn.execute("SELECT status,receipt,error,content,provenance FROM memory_outbox WHERE event_key=?", (receipt,)).fetchone()
         if existing and existing["status"] == "ready":
             return {"memory_message": None, "memory_receipt": existing["receipt"] or receipt, "memory_status": "ready"}
         if existing and existing["status"] == "sending" and not retrying:
             return {"memory_message": None, "memory_receipt": existing["receipt"] or receipt, "memory_status": "saving"}
         if existing:
+            safe_content = existing["content"]
             conn.execute("UPDATE memory_outbox SET status='sending',updated_at=? WHERE event_key=?",
                          (datetime.now(timezone.utc).isoformat(), receipt))
         else:
-            conn.execute("INSERT INTO memory_outbox(event_key,content,guest_name,receipt,status,updated_at) VALUES (?,?,?,?,'sending',?)",
-                         (receipt, safe_content, guest_name, receipt, datetime.now(timezone.utc).isoformat()))
+            conn.execute("INSERT INTO memory_outbox(event_key,content,guest_name,provenance,receipt,status,updated_at) VALUES (?,?,?,?,?,'sending',?)",
+                         (receipt, safe_content, guest_name, provenance_json, receipt, datetime.now(timezone.utc).isoformat()))
     warning = retain(safe_content, receipt)
     with closing(connect()) as conn, conn:
         conn.execute("UPDATE memory_outbox SET status=?,error=?,attempts=attempts+1,updated_at=? WHERE event_key=?",
@@ -108,6 +115,36 @@ def retry_pending_memories(limit: int = 20) -> list[dict]:
     return [store_event(row["content"], row["guest_name"], row["event_key"], retrying=True) for row in eligible]
 
 
+def _current_provenance(event_key: str) -> bool:
+    """Check whether a recalled, locally-tagged event remains an operational fact."""
+    with closing(connect()) as conn:
+        source = conn.execute(
+            "SELECT status,provenance FROM memory_outbox WHERE event_key=?", (event_key,)
+        ).fetchone()
+        if not source or source["status"] != "ready":
+            return False
+        try:
+            provenance = json.loads(source["provenance"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return False
+        kind = provenance.get("kind")
+        if kind == "complaint":
+            row = conn.execute("SELECT status,updated_at FROM complaints WHERE id=?", (provenance.get("complaint_id"),)).fetchone()
+            return bool(row and row["status"] != "cancelled" and row["updated_at"] == provenance.get("revision"))
+        if kind == "outcome":
+            row = conn.execute(
+                """SELECT c.status,c.updated_at FROM outcomes o JOIN complaints c ON c.id=o.complaint_id
+                   WHERE o.id=? AND o.complaint_id=?""",
+                (provenance.get("outcome_id"), provenance.get("complaint_id")),
+            ).fetchone()
+            return bool(row and row["status"] != "cancelled" and row["updated_at"] == provenance.get("revision"))
+        if kind == "note":
+            return bool(conn.execute("SELECT 1 FROM staff_notes WHERE id=? AND guest_id=?",
+                                     (provenance.get("note_id"), provenance.get("guest_id"))).fetchone())
+    # Corrections are provenance metadata, never current operational evidence.
+    return False
+
+
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):
     """Return only matching evidence and distinguish failed retrieval from no history."""
     try:
@@ -117,10 +154,10 @@ def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=No
             response = client.recall(bank_id=bank, query=private_text(query), include_chunks=True,
                                   budget="mid", max_tokens=1400, **options)
     except Exception as error:
-        return {"memories": [], "memory_status": "failed",
+        return {"memories": [], "historical_memories": [], "memory_status": "failed",
                 "memory_error": f"Hindsight recall failed: {type(error).__name__}."}
     chunks = response.chunks or {}
-    found = []
+    found, historical = [], []
     for result in response.results:
         source = chunks.get(result.chunk_id)
         evidence = source.text if source else result.text
@@ -130,9 +167,16 @@ def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=No
             continue
         if category and not re.search(rf"\b{re.escape(category)}\b", evidence, re.I):
             continue
-        if evidence not in found:
-            found.append(evidence)
-    return {"memories": found, "memory_status": "ready" if found else "no_history"}
+        marker = EVENT_MARKER.search(evidence)
+        if marker and _current_provenance(marker.group(1).lower()):
+            if evidence not in found:
+                found.append(evidence)
+        elif evidence not in historical:
+            # Existing untagged cloud records and corrections remain visible only
+            # as unverified history; never use them as current facts or reflection input.
+            historical.append(evidence)
+    return {"memories": found, "historical_memories": historical,
+            "memory_status": "ready" if found else ("historical" if historical else "no_history")}
 
 
 def reflect_pattern(query, evidence):

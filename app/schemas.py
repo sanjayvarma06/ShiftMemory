@@ -4,6 +4,7 @@ from typing import Annotated
 from typing import Literal
 
 Category = Literal['ac','wifi','water','cleaning','noise','other']
+ShiftName = Literal['Morning', 'Evening', 'Night']
 ComplaintStatus = Literal['draft','open','in_progress','awaiting_verification','resolved','cancelled']
 OutcomeResult = Literal['failed','worked','worked_not_verified','did_not_last','conflicting','Awaiting check']
 StaffName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
@@ -14,6 +15,7 @@ class ComplaintDetails(BaseModel):
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=1200)]
     staff_name: StaffName = 'Reception'
     memory_on: bool = True
+    shift: ShiftName | None = None
     promise: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=600)] = None
     deadline: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)] = None
 
@@ -21,6 +23,7 @@ class ComplaintInput(BaseModel):
     text: str = Field(min_length=3, max_length=1200)
     staff_name: StaffName = "Reception"
     memory_on: bool = True
+    shift: ShiftName | None = None
     idempotency_key: Annotated[str | None, StringConstraints(pattern=r"^[A-Za-z0-9_-]{12,128}$")] = None
 
 class ComplaintExtract(BaseModel):
@@ -65,6 +68,7 @@ class TaskInput(BaseModel):
     guest_id: int | None = Field(default=None, gt=0)
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=600)]
     deadline: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)] = None
+    shift: ShiftName | None = None
 
 class TaskUpdate(BaseModel):
     status: Literal['open', 'awaiting_check', 'completed', 'cancelled'] | None = None

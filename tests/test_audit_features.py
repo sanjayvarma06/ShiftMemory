@@ -3,7 +3,10 @@ import os
 import tempfile
 import unittest
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
@@ -61,6 +64,86 @@ class AuditFeatureTests(unittest.TestCase):
             guests = self.client.get("/guests", params={"q": "Rao", "memory_on": False}, headers=self.staff).json()
             self.assertTrue(guests["guests"])
 
+    def test_concurrent_idempotency_returns_one_existing_complaint(self):
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        payload = {"text": "Room 204 AC not cooling", "idempotency_key": "concurrent-request-key", "memory_on": False}
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
+            def submit():
+                return self.client.post("/complaint", json=payload, headers=self.staff)
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                responses = list(pool.map(lambda _: submit(), range(4)))
+        self.assertTrue(all(response.status_code == 200 for response in responses))
+        ids = {response.json()["complaint_id"] for response in responses}
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(sum(bool(response.json().get("duplicate")) for response in responses), 3)
+
+    def test_invalid_or_missing_extracted_room_stays_draft_and_valid_completion_requires_inventory_room(self):
+        for extracted in (
+            ComplaintExtract(room=None, category="ac", description="AC not cooling"),
+            ComplaintExtract(room=999, category="ac", description="AC not cooling"),
+        ):
+            with self.subTest(room=extracted.room), patch("app.main.extract_complaint", return_value=extracted):
+                draft = self.client.post("/complaint", json={"text": "Room issue", "memory_on": False}, headers=self.staff).json()
+                self.assertEqual(draft["status"], "draft")
+                invalid = self.client.patch(f"/complaint/{draft['complaint_id']}", json={
+                    "room": 999, "category": "ac", "description": "AC not cooling", "memory_on": False,
+                }, headers=self.staff)
+                self.assertEqual(invalid.status_code, 422)
+                completed = self.client.patch(f"/complaint/{draft['complaint_id']}", json={
+                    "room": 204, "category": "ac", "description": "AC not cooling", "memory_on": False,
+                }, headers=self.staff)
+                self.assertEqual(completed.status_code, 200)
+
+    def test_shift_context_filters_active_briefing_and_pending_question(self):
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        created = {}
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
+            for shift in ("Morning", "Evening", "Night"):
+                created[shift] = self.client.post("/complaint", json={
+                    "text": f"{shift} complaint", "shift": shift, "memory_on": False,
+                }, headers=self.staff).json()["complaint_id"]
+        for shift, complaint_id in created.items():
+            with self.subTest(shift=shift):
+                briefing = self.client.get("/briefing", params={"shift": shift}, headers=self.staff).json()
+                active_ids = {item["id"] for items in briefing.values() for item in items if item["kind"] == "complaint"}
+                self.assertIn(complaint_id, active_ids)
+                self.assertTrue(all(other not in active_ids for name, other in created.items() if name != shift))
+                pending = self.client.post("/ask", json={"intent": "pending", "text": "", "shift": shift, "memory_on": False}, headers=self.staff).json()
+                pending_ids = {item["id"] for items in pending["briefing"].values() for item in items if item["kind"] == "complaint"}
+                self.assertIn(complaint_id, pending_ids)
+
+    def test_recall_filters_cancelled_amended_and_correction_events_but_keeps_unrelated_current_memory(self):
+        from app.memory import recall_evidence, store_event
+        now = datetime.now(timezone.utc).isoformat()
+        with closing(database.connect()) as conn, conn:
+            cancelled_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Cancelled','cancelled',?)", (now,)).lastrowid
+            amended_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Amended','open',?)", (now,)).lastrowid
+            current_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Current','open',?)", (now,)).lastrowid
+        with patch("app.memory.retain", return_value=None):
+            store_event("Room 204; complaint ac: cancelled source.", event_key="1" * 32,
+                        provenance={"kind": "complaint", "complaint_id": cancelled_id, "revision": now})
+            store_event("Room 204; complaint ac: amended source.", event_key="2" * 32,
+                        provenance={"kind": "complaint", "complaint_id": amended_id, "revision": now})
+            store_event("Room 204; complaint ac: current source.", event_key="3" * 32,
+                        provenance={"kind": "complaint", "complaint_id": current_id, "revision": now})
+            store_event("Room 204; complaint ac: correction source.", event_key="4" * 32,
+                        provenance={"kind": "correction", "complaint_id": current_id, "revision": now})
+        with closing(database.connect()) as conn, conn:
+            conn.execute("UPDATE complaints SET updated_at=? WHERE id=?", (datetime.now(timezone.utc).isoformat(), amended_id))
+            rows = [row["content"] for row in conn.execute("SELECT content FROM memory_outbox ORDER BY event_key")]
+
+        class FakeSDK:
+            def __enter__(self): return self
+            def __exit__(self, *_): return False
+            def recall(self, **_):
+                return SimpleNamespace(chunks={}, results=[SimpleNamespace(chunk_id=str(index), text=text) for index, text in enumerate(rows)])
+
+        with patch("app.memory.client_settings", return_value=(FakeSDK(), "isolated")):
+            recalled = recall_evidence("Room 204 AC history", rooms=(204,), category="ac")
+        self.assertEqual(len(recalled["memories"]), 1)
+        self.assertIn("current source", recalled["memories"][0])
+        self.assertEqual(len(recalled["historical_memories"]), 3)
+
     def test_result_codes_and_verification_drive_fault_rules(self):
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat()
@@ -88,6 +171,20 @@ class AuditFeatureTests(unittest.TestCase):
             self.assertEqual(verified.json()["status"], "resolved")
             detail = self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()
             self.assertIn("worked", [row["result"] for row in detail["timeline"] if row["event_type"] == "outcome"])
+
+    def test_workaround_and_service_outcomes_cannot_use_repair_verification(self):
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
+            for action_type in ("workaround", "service"):
+                with self.subTest(action_type=action_type):
+                    complaint = self.client.post("/complaint", json={"text": "Room 204 AC not cooling", "memory_on": False}, headers=self.staff).json()
+                    outcome = self.client.post("/outcome", json={
+                        "complaint_id": complaint["complaint_id"], "action": "Provided temporary help", "action_type": action_type,
+                        "result": "worked", "result_note": "Not a lasting repair", "memory_on": False,
+                    }, headers=self.staff)
+                    self.assertEqual(outcome.status_code, 200)
+                    self.assertEqual(self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()["complaint"]["status"], "in_progress")
+                    self.assertEqual(self.client.post(f"/complaint/{complaint['complaint_id']}/verify", json={"verified": True}, headers=self.staff).status_code, 409)
 
     def test_reopening_a_resolved_complaint_reopens_its_fault_state(self):
         from datetime import datetime, timedelta, timezone

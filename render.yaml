@@ -1,6 +1,8 @@
 services:
   - type: web
-    name: shiftmemory-final
+    # This Blueprint is deliberately a review candidate, never the established
+    # production service. Create production manually after approval.
+    name: shiftmemory-audit-review
     runtime: python
     plan: free
     autoDeployTrigger: "off"

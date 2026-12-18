@@ -33,6 +33,11 @@ class ComplaintWorkflowTests(unittest.TestCase):
         database.initialise()
         with closing(database.connect()) as conn, conn:
             conn.execute("INSERT INTO guests(id,name) VALUES (17,'Mr. Rao')")
+            conn.executemany(
+                "INSERT INTO rooms(number,floor,room_type,view,near_lift,noise,status,description) VALUES (?,?,?,?,?,?,?,?)",
+                [(204, 2, "standard", "city", 0, "low", "occupied", "Test room"),
+                 (207, 2, "standard", "city", 0, "low", "vacant", "Test room")],
+            )
         self.client = self.enterContext(TestClient(app))
 
     def groq_reply(self, **fields):
@@ -166,3 +171,6 @@ class ComplaintWorkflowTests(unittest.TestCase):
         self.assertNotRegex(page.text, r"innerHTML|outerHTML|insertAdjacentHTML")
         self.assertIn('needs_fallback_form', page.text)
         self.assertIn("complaintForm", page.text)
+        self.assertIn("aria-describedby", page.text)
+        self.assertIn("aria-invalid", page.text)
+        self.assertIn("$('shift').onchange", page.text)
