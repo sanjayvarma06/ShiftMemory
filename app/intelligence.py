@@ -135,7 +135,8 @@ def memory_status(receipt: str, memory_on: bool = True, _: Principal = Depends(c
 
 @router.post("/recommend-room")
 def recommend(item: RoomRequest, _: Principal = Depends(current_principal)):
-    guest = guest_by_id(item.guest_id) if item.memory_on and item.guest_id is not None else None
+    # Guest preferences are SQLite facts, not Hindsight-only context.
+    guest = guest_by_id(item.guest_id) if item.guest_id is not None else None
     request = item.text
     if guest:
         request += f" {guest['preferences']} {guest['needs']}"
@@ -164,7 +165,7 @@ def recommend(item: RoomRequest, _: Principal = Depends(current_principal)):
     return {**result, **memory}
 
 
-def room_history(room, category=None, guest_id=None, current_id=None):
+def room_history(room, category=None, guest_id=None, current_id=None, memory_on=True):
     complaints, outcomes = load_history(room=room, category=category)
     states = fault_states(complaints, outcomes)
     if current_id is not None:
@@ -200,10 +201,10 @@ def room_history(room, category=None, guest_id=None, current_id=None):
     ):
         answer += " Call a technician and share the unsuccessful repair attempts below."
     query = f"Room {room} {category or ''} complaints, what repair actions were tried and how did they turn out?"
-    memory = recall_evidence(query, rooms=(room,), category=category)
+    memory = recall_evidence(query, rooms=(room,), category=category) if memory_on else OFF
     if not attempts and not conflicting and memory["memories"]:
         answer = "SQLite has no previous action for this issue. Check the recalled Hindsight records below."
-    if guest_id is not None:
+    if guest_id is not None and memory_on:
         guest_memory = recall_evidence(f"Guest ID {guest_id}: room {room} {category or ''} complaint history.",
                                        guest_id=guest_id)
         memory["memories"] += guest_memory["memories"]
@@ -245,6 +246,22 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
         result = recommend(item, _)
         return {"answer": "The evidence and reasons for each room are listed below.", **result}
     if not item.memory_on:
+        if intent == "guest":
+            if item.guest_id is None:
+                return {"answer": "Choose a guest in Guest history first.", **OFF}
+            return {"answer": "Saved preferences, notes, and complaint history are shown below.",
+                    **guest_history(item.guest_id, memory_on=False)}
+        if intent == "room" and room is not None:
+            return room_history(room, category, item.guest_id, memory_on=False)
+        if intent in ("pending", "repeat"):
+            warnings = [state for state in recorded_faults() if state["warning"]]
+            result = {"answer": "Current work and repeat-fault warnings are shown below." if intent == "pending"
+                      else ("Repeat-fault warnings are shown below." if warnings
+                            else "No repeat faults meet the threshold."),
+                      "faults": warnings, **OFF}
+            if intent == "pending":
+                result["briefing"] = pending()
+            return result
         room_details = next((row for row in rooms() if row["number"] == room), None) if room else None
         return {"answer": "Memory is off. Only current room details are shown.", "room_details": room_details, **OFF}
     if intent == "guest":

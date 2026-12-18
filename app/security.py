@@ -9,6 +9,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 bearer = HTTPBearer(auto_error=False)
+ENVIRONMENTS = {"development", "protected_demo", "production"}
 
 
 @dataclass(frozen=True)
@@ -18,7 +19,10 @@ class Principal:
 
 
 def environment() -> str:
-    return os.getenv("SHIFTMEMORY_ENV", "development").lower()
+    value = os.getenv("SHIFTMEMORY_ENV", "development").lower()
+    if value not in ENVIRONMENTS:
+        raise RuntimeError("SHIFTMEMORY_ENV must be development, protected_demo, or production.")
+    return value
 
 
 def production() -> bool:
@@ -26,7 +30,7 @@ def production() -> bool:
 
 
 def demo_mode() -> bool:
-    return os.getenv("SHIFTMEMORY_DEMO_MODE", "false").lower() == "true"
+    return environment() == "protected_demo" and os.getenv("SHIFTMEMORY_DEMO_MODE", "false").lower() == "true"
 
 
 def _token(role: str) -> str | None:
@@ -40,13 +44,18 @@ def security_ready() -> bool:
 
 
 def require_security_configuration() -> None:
-    if production() and not security_ready():
-        raise RuntimeError("Production requires distinct SHIFTMEMORY_STAFF_TOKEN and SHIFTMEMORY_ADMIN_TOKEN values of at least 16 characters.")
+    mode = environment()
+    configured = bool(_token("staff") or _token("admin"))
+    if (mode in {"protected_demo", "production"} or configured) and not security_ready():
+        raise RuntimeError(
+            "Protected demo and production require distinct SHIFTMEMORY_STAFF_TOKEN and "
+            "SHIFTMEMORY_ADMIN_TOKEN values of at least 16 characters."
+        )
 
 
 def current_principal(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> Principal:
     # An unconfigured local server may be used for read/write development, but never as admin.
-    if not production() and not _token("staff") and not _token("admin"):
+    if environment() == "development" and not _token("staff") and not _token("admin"):
         return Principal("Local development", "staff")
     supplied = credentials.credentials if credentials else ""
     if (staff := _token("staff")) and hmac.compare_digest(supplied, staff):

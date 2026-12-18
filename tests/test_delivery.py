@@ -21,7 +21,7 @@ class DeliveryTests(unittest.TestCase):
         sdk = self.enterContext(patch("app.memory.Hindsight"))
         seeding_sdk = self.enterContext(patch("seed.Hindsight"))
         auth = {"Authorization": "Bearer admin-test-token-123"}
-        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_DEMO_MODE": "true",
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "protected_demo", "SHIFTMEMORY_DEMO_MODE": "true",
                                      "SHIFTMEMORY_STAFF_TOKEN": "staff-test-token-123", "SHIFTMEMORY_ADMIN_TOKEN": "admin-test-token-123"}), TestClient(app) as client:
             with closing(database.connect()) as conn, conn:
                 guest = conn.execute("SELECT id FROM guests WHERE name='Mr. Rao'").fetchone()[0]

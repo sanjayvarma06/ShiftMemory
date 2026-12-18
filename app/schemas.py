@@ -46,7 +46,7 @@ class ComplaintUpdate(BaseModel):
     description: Annotated[str | None, StringConstraints(strip_whitespace=True, min_length=2, max_length=1200)] = None
     promise: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=600)] = None
     deadline: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)] = None
-    assigned_to: StaffName | None = None
+    assigned_to: StaffName | None = None  # actor-controlled in the route; client text is never stored as identity
     staff_name: StaffName = 'Reception'
     memory_on: bool = False
 

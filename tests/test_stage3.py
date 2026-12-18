@@ -89,6 +89,21 @@ class IntelligenceTests(unittest.TestCase):
         access = self.client.post("/recommend-room", json={"text": "Wheelchair access"}).json()
         self.assertEqual([row["room"] for row in access["recommendations"]], [301, 201])
 
+    def test_memory_off_keeps_local_history_briefing_and_guest_facts_available(self):
+        room = self.client.post("/ask", json={
+            "text": "Room 208 water history", "memory_on": False,
+        }).json()
+        self.assertEqual(room["memory_status"], "off")
+        self.assertTrue(room["conflicts"])
+        pending = self.client.post("/ask", json={"text": "pending tasks", "memory_on": False}).json()
+        self.assertEqual(pending["memory_status"], "off")
+        self.assertIn("briefing", pending)
+        guest_id = self.client.get("/guests", params={"q": "Gupta"}).json()["guests"][0]["id"]
+        guest = self.client.post("/ask", json={"text": "", "intent": "guest", "guest_id": guest_id, "memory_on": False}).json()
+        self.assertEqual(guest["memory_status"], "off")
+        self.assertEqual(guest["guest"]["id"], guest_id)
+        self.recall.assert_not_called()
+
     def test_history_warnings_conflicts_and_reflect(self):
         self.recall.return_value = {"memory_status": "ready", "memories": ["A test SDK source."]}
         answer = self.client.post("/ask", json={"text": "Why does room 204 AC keep failing?"}).json()

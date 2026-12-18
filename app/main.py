@@ -45,6 +45,9 @@ async def limit_api_requests(request: Request, call_next):
 @app.on_event("startup")
 def startup() -> None:
     require_security_configuration()
+    # The limiter is process-local; a fresh application lifespan starts with no
+    # inherited client history (important for restart recovery and isolated tests).
+    rate_limit.calls.clear()
     seed_sqlite(only_if_empty=True)
 
 
@@ -134,17 +137,19 @@ def complaint(item: ComplaintInput, _: Principal = Depends(current_principal)) -
 def complete_fallback(complaint_id: int, details: ComplaintDetails, _: Principal = Depends(current_principal)) -> dict:
     staff_name = _.name
     with closing(connect()) as conn, conn:
+        previous = conn.execute("SELECT description FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+        if previous is None:
+            raise HTTPException(404, "Complaint not found")
         cursor = conn.execute(
             """UPDATE complaints SET room=?,category=?,description=?,promise=COALESCE(?,promise),
                deadline=COALESCE(?,deadline),status='open',updated_at=? WHERE id=? AND status='draft'""",
             (details.room, details.category, details.description, details.promise, details.deadline, datetime.now().isoformat(), complaint_id),
         )
-        row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
-        if row is None:
-            raise HTTPException(404, "Complaint not found")
         if not cursor.rowcount:
             raise HTTPException(409, "This complaint has already been completed.")
-        event(conn, complaint_id, "submitted", staff_name, {"from": "draft"})
+        row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+        event(conn, complaint_id, "submitted", staff_name,
+              {"from": "draft", "previous_description": previous["description"]})
     memory = store_event(f"Room {row['room']}; complaint {row['category']}: {row['description']}; staff {staff_name}.",
                          event_key=f"{complaint_id:032x}") if details.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "memory_message": None, **memory}
@@ -203,7 +208,11 @@ def complaint_detail(complaint_id: int, _: Principal = Depends(current_principal
 
 @app.put("/complaint/{complaint_id}")
 def amend_complaint(complaint_id: int, item: ComplaintUpdate, _: Principal = Depends(current_principal)) -> dict:
-    values = item.model_dump(exclude_none=True, exclude={"staff_name", "memory_on"})
+    values = item.model_dump(exclude_none=True, exclude={"staff_name", "memory_on", "assigned_to"})
+    if item.assigned_to is not None:
+        # There is no staff directory in this demo; assignment can only be an
+        # authenticated self-assignment, never a client-supplied identity.
+        values["assigned_to"] = _.name
     if not values: raise HTTPException(422, "Provide at least one field to amend.")
     with closing(connect()) as conn, conn:
         row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
@@ -211,11 +220,14 @@ def amend_complaint(complaint_id: int, item: ComplaintUpdate, _: Principal = Dep
         if row["status"] == "cancelled": raise HTTPException(409, "Cancelled complaints cannot be amended; reopen first.")
         sets = ",".join(f"{key}=?" for key in values) + ",updated_at=?"
         conn.execute(f"UPDATE complaints SET {sets} WHERE id=?", (*values.values(), datetime.now().isoformat(), complaint_id))
-        correction_event = event(conn, complaint_id, "amended", _.name, values)
+        correction_event = event(conn, complaint_id, "amended", _.name,
+                                 {"before": {name: row[name] for name in values}, "after": values})
     result = complaint_detail(complaint_id, _)
     if item.memory_on:
+        current = result["complaint"]
         result.update(store_event(
-            f"Correction for complaint {complaint_id}: authoritative SQLite details were amended; do not treat earlier recalled wording as current. Staff {_.name}.",
+            f"Room {current['room']}; complaint {current['category']}; correction for complaint {complaint_id}: "
+            f"authoritative SQLite details were amended; do not treat earlier recalled wording as current. Staff {_.name}.",
             event_key=f"{(1 << 124) + correction_event:032x}",
         ))
     return result
@@ -224,14 +236,25 @@ def amend_complaint(complaint_id: int, item: ComplaintUpdate, _: Principal = Dep
 @app.post("/complaint/{complaint_id}/cancel")
 def cancel_complaint(complaint_id: int, item: CancelInput, _: Principal = Depends(current_principal)) -> dict:
     with closing(connect()) as conn, conn:
-        row = conn.execute("SELECT status FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+        row = conn.execute("SELECT status,room,category FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if not row: raise HTTPException(404, "Complaint not found")
         if row["status"] == "cancelled": raise HTTPException(409, "Complaint is already cancelled.")
         now = datetime.now().isoformat()
         conn.execute("UPDATE complaints SET status='cancelled',cancellation_reason=?,cancelled_by=?,cancelled_at=?,updated_at=? WHERE id=?", (item.reason,_.name,now,now,complaint_id))
         correction_event = event(conn, complaint_id, "cancelled", _.name, {"reason": item.reason, "supersedes_memory": True})
+        task_ids = [row["id"] for row in conn.execute(
+            "SELECT id FROM tasks WHERE complaint_id=? AND status IN ('open','awaiting_check')", (complaint_id,)
+        )]
+        if task_ids:
+            conn.execute("UPDATE tasks SET status='cancelled',cancelled_at=? WHERE complaint_id=? AND status IN ('open','awaiting_check')",
+                         (now, complaint_id))
+            conn.executemany(
+                "INSERT INTO task_events(task_id,event_type,staff_name,detail,created_at) VALUES (?,'cancelled',?,?,?)",
+                [(task_id, _.name, '{\"reason\": \"linked complaint cancelled\"}', now) for task_id in task_ids],
+            )
     memory = store_event(
-        f"Cancellation for complaint {complaint_id}: cancelled in authoritative SQLite; do not present earlier complaint evidence as current. Staff {_.name}.",
+        f"Room {row['room']}; complaint {row['category']}; cancellation for complaint {complaint_id}: "
+        f"cancelled in authoritative SQLite; do not present earlier complaint evidence as current. Staff {_.name}.",
         event_key=f"{(1 << 125) + correction_event:032x}",
     ) if item.memory_on else {}
     return {"saved": True, "complaint_id": complaint_id, "status": "cancelled", **memory}
@@ -265,11 +288,26 @@ def verify_complaint(complaint_id: int, item: VerifyInput, _: Principal = Depend
 @app.post("/task")
 def create_task(item: TaskInput, _: Principal = Depends(current_principal)) -> dict:
     with closing(connect()) as conn, conn:
-        if item.complaint_id and not conn.execute("SELECT 1 FROM complaints WHERE id=?", (item.complaint_id,)).fetchone():
-            raise HTTPException(404, "Complaint not found")
+        complaint = None
+        if item.complaint_id:
+            complaint = conn.execute("SELECT room,guest_id,status FROM complaints WHERE id=?", (item.complaint_id,)).fetchone()
+            if not complaint:
+                raise HTTPException(404, "Complaint not found")
+            if complaint["status"] in ("cancelled", "resolved"):
+                raise HTTPException(409, "Reopen the complaint before creating a linked task.")
+            if item.room is not None and item.room != complaint["room"]:
+                raise HTTPException(422, "A linked task must use the complaint room.")
+            if item.guest_id is not None and item.guest_id != complaint["guest_id"]:
+                raise HTTPException(422, "A linked task must use the complaint guest.")
+        room = complaint["room"] if complaint else item.room
+        guest_id = complaint["guest_id"] if complaint else item.guest_id
+        if room is not None and not conn.execute("SELECT 1 FROM rooms WHERE number=?", (room,)).fetchone():
+            raise HTTPException(422, "Room not found.")
+        if guest_id is not None and not conn.execute("SELECT 1 FROM guests WHERE id=?", (guest_id,)).fetchone():
+            raise HTTPException(422, "Guest not found.")
         task_id = conn.execute(
             "INSERT INTO tasks(complaint_id,room,guest_id,description,deadline,status,assigned_to,created_at) VALUES (?,?,?,?,?,'open',?,?)",
-            (item.complaint_id, item.room, item.guest_id, item.description, item.deadline, _.name, datetime.now().isoformat()),
+            (item.complaint_id, room, guest_id, item.description, item.deadline, _.name, datetime.now().isoformat()),
         ).lastrowid
         conn.execute("INSERT INTO task_events(task_id,event_type,staff_name,detail,created_at) VALUES (?,?,?,?,?)",
                      (task_id, "created", _.name, "{}", datetime.now().isoformat()))
@@ -292,6 +330,18 @@ def update_task(task_id: int, item: TaskUpdate, _: Principal = Depends(current_p
         conn.execute("INSERT INTO task_events(task_id,event_type,staff_name,detail,created_at) VALUES (?,?,?,?,?)",
                      (task_id, item.status or "assigned", _.name, "{}", datetime.now().isoformat()))
     return {"saved": True, "task_id": task_id, "status": values.get("status", row["status"])}
+
+
+@app.get("/task/{task_id}")
+def task_detail(task_id: int, _: Principal = Depends(current_principal)) -> dict:
+    with closing(connect()) as conn:
+        task = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not task:
+            raise HTTPException(404, "Task not found")
+        history = [dict(row) for row in conn.execute(
+            "SELECT event_type,staff_name,detail,created_at FROM task_events WHERE task_id=? ORDER BY id", (task_id,)
+        )]
+    return {"task": dict(task), "history": history}
 
 
 @app.get("/tasks")

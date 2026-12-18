@@ -53,7 +53,11 @@ def fault_states(complaints, outcomes, now=None):
         failures = [row for key, failed, row in sorted(attempts, key=lambda item: item[0])
                     if failed and key > cutoff and now - period <= key[0] <= now]
         latest_report, latest = reports[-1]
-        resolution = lasting[1] if lasting and latest_report <= cutoff else None
+        # A reopened/open report is an authoritative current fact even when its
+        # original created_at predates the last repair.
+        active = any(row["status"] in ("open", "in_progress", "awaiting_verification", "awaiting_check")
+                     for row in items)
+        resolution = lasting[1] if lasting and latest_report <= cutoff and not active else None
         service_completed = any(
             outcome["action_type"] == "service" and outcome["result"].casefold().strip() in CONFIRMED
             for outcome in by_complaint[latest["id"]]
@@ -64,7 +68,7 @@ def fault_states(complaints, outcomes, now=None):
             "complaint_count": len(recent_reports),
             "complaints": recent_reports, "failed_attempts": failures,
             "resolution": resolution,
-            "unresolved": bool(recent_reports and resolution is None and not service_completed),
+            "unresolved": bool((recent_reports or active) and resolution is None and not service_completed),
         })
     return states
 def repeat_faults() -> list[dict]:

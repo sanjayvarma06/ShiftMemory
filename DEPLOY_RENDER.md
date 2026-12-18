@@ -11,7 +11,7 @@ The clean delivery bank for this handover is `shiftmemory-final-541eb403`. It is
 3. Enter `BANK_ID`, `GROQ_API_KEY` and `HINDSIGHT_API_KEY` when prompted. Use the freshly seeded final demo bank from the delivery notes. Keep the keys in Render's Environment section.
 4. Choose **Deploy Blueprint**. Check the service's **Events** for the approved commit and wait for **Live**. Confirm `SHIFTMEMORY_ENV=production`, distinct 16+ character staff/admin secrets, and `SHIFTMEMORY_DEMO_MODE=false` before exposing the URL.
 5. Open the service URL and `/health`. Verify room 204's existing Hindsight evidence and both recommendation modes. Run the two demo workflows from the README on the new service with fictional data only.
-6. Use a rehearsal bank for hosted verification that writes room 304 outcomes. Before handing the service to judges, set `BANK_ID` back to the untouched final bank and restore SQLite with **Reset demo**. Confirm that room 304 has no history before the live demonstration.
+6. Use a separate protected-demo service, fresh rehearsal bank, and disposable SQLite file for any workflow that writes room 304 outcomes. Do not enable Reset Demo or write rehearsal data on the production service. Before handover, deploy the reviewed production commit with its untouched bank and a fresh/persistent production database.
 
 If creating the web service manually, use **Python 3**, the reviewed release branch, build command `pip install -r requirements.txt`, and start command `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Set the health check path to `/health`, turn automatic deploys off, and copy the environment variable names from [README.md](README.md).
 

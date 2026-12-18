@@ -6,9 +6,9 @@ ShiftMemory is a fictional hotel reception demo. Log a complaint, hand it over t
 
 This branch adds an authenticated operations workflow. It is still a fictional demo and must not be used with real guest data until the deployment, retention, and privacy controls have been independently reviewed.
 
-- Set `SHIFTMEMORY_ENV=production` only for a protected deployment. Startup then refuses to run without both `SHIFTMEMORY_STAFF_TOKEN` and `SHIFTMEMORY_ADMIN_TOKEN`.
+- `development` is local-only and may run without tokens. `protected_demo` requires staff/admin tokens and may enable Reset Demo explicitly. `production` requires tokens and never permits Reset Demo.
 - Send the appropriate token as `Authorization: Bearer <token>`. Staff can use operational routes; only an administrator can reset a demo.
-- Reset additionally requires `SHIFTMEMORY_DEMO_MODE=true`; it is disabled by default in production. It restores local SQLite fixtures only and never changes a Hindsight bank.
+- Reset additionally requires `SHIFTMEMORY_DEMO_MODE=true` in `protected_demo`; production never enables it. It restores local SQLite fixtures only and never changes a Hindsight bank.
 - Development defaults are deliberately local-demo only. Do not expose a development service to the internet.
 
 The complaint lifecycle is **Draft → Open → In progress → Awaiting verification → Resolved**. A complaint can be amended, cancelled with a reason, or reopened. Cancellation is an auditable state rather than a deletion, and cancelled complaints are excluded from active briefing work.
@@ -42,6 +42,10 @@ Skip the copy if `.env` already exists. Open the local file in an editor and set
 | `HINDSIGHT_BASE_URL` | `https://api.hindsight.ai` for Hindsight Cloud |
 | `BANK_ID` | The ID of the Hindsight bank for this run |
 | `SHIFTMEMORY_DB_PATH` | Optional local SQLite file. Defaults to `shiftmemory.db` in the repository |
+| `SHIFTMEMORY_ENV` | `development`, `protected_demo`, or `production` |
+| `SHIFTMEMORY_STAFF_TOKEN` | A distinct random value of at least 16 characters outside development |
+| `SHIFTMEMORY_ADMIN_TOKEN` | A different random value of at least 16 characters outside development |
+| `SHIFTMEMORY_DEMO_MODE` | `true` only for an authenticated `protected_demo`; otherwise `false` |
 
 Keep real keys in the local ignored `.env` or in the hosting provider's environment settings. Add any custom SQLite file path to your local Git excludes if it sits inside the repository.
 
@@ -77,7 +81,7 @@ Reception page  -->  FastAPI  -->  SQLite (rooms, guests, complaints, deadlines,
 - **Retain** stores experience after a complaint, repair attempt and outcome, or staff note has been saved to SQLite. For example, an AC repair record includes the room, guest ID when known, action, outcome, staff name and timestamp. The UI checks a tagged receipt and reports when the memory is recallable.
 - **Recall** searches by room and issue category, or by guest ID, before historical advice. Matching Hindsight source text appears separately from SQLite records. A retrieval failure is shown as a failure.
 - **Reflect** adds an interpretation for recurring-fault questions when Hindsight returns supporting facts. For example, a question about room 204's recurring AC fault can use earlier reset outcomes. The app computes warning thresholds and room eligibility from SQLite.
-- **Memory OFF** suspends historical advice and Hindsight calls for those requests. Room suggestions use current room details. The basic SQLite complaint and briefing workflow remains available.
+- **Memory OFF** suppresses Hindsight retain, recall, and reflect calls only. SQLite-backed room history, guest notes/preferences, briefing, and room suggestions remain available.
 - Outbound text is scrubbed for phone numbers and configured keys. Hindsight uses guest IDs in place of known guest names. Use only fictional data in this public demo.
 
 ## Demo checks
