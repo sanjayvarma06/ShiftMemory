@@ -25,7 +25,7 @@ def group_briefing(items, now):
     groups = {"overdue": [], "due_soon": [], "open": [], "awaiting_check": []}
     ranked = []
     for item in items:
-        if item["status"] not in ("open", "awaiting_check"):
+        if item["status"] not in ("open", "in_progress", "awaiting_verification", "awaiting_check"):
             continue
         base = now
         if item["kind"] == "complaint" and item["created_at"]:
@@ -40,7 +40,7 @@ def group_briefing(items, now):
         deadline = parse_deadline(item["deadline"], base)
         ranked.append((deadline or datetime.max, item))
     for deadline, item in sorted(ranked, key=lambda pair: pair[0]):
-        if item["status"] == "awaiting_check":
+        if item["status"] in ("awaiting_check", "awaiting_verification"):
             group = "awaiting_check"
         elif deadline < now:
             group = "overdue"

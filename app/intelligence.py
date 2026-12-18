@@ -3,7 +3,7 @@ from contextlib import closing
 from datetime import datetime
 import re
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, StringConstraints
 from typing import Annotated, Literal
 
@@ -12,6 +12,7 @@ from .database import connect
 from .memory import recall_evidence, reflect_pattern, store_event
 from .recommendations import rank_rooms
 from .rules import CONFIRMED, fault_states
+from .security import Principal, current_principal
 
 router = APIRouter()
 OFF = {"memory_status": "off", "memories": []}
@@ -40,7 +41,7 @@ class NoteRequest(BaseModel):
 
 
 def load_history(room=None, guest_id=None, category=None):
-    conditions = ["status <> 'needs_details'"]
+    conditions = ["status <> 'draft' AND status <> 'cancelled'"]
     params = []
     for field, value in (("room", room), ("guest_id", guest_id), ("category", category)):
         if value is not None:
@@ -71,7 +72,7 @@ def guest_by_id(guest_id):
     return dict(row)
 
 
-def guest_history(guest_id):
+def guest_history(guest_id, memory_on=True):
     guest = guest_by_id(guest_id)
     complaints, outcomes = load_history(guest_id=guest_id)
     with closing(connect()) as conn:
@@ -79,17 +80,15 @@ def guest_history(guest_id):
             "SELECT text,staff_name,created_at FROM staff_notes WHERE guest_id=? ORDER BY id DESC",
             (guest_id,),
         )]
-    return {"guest": guest, "complaints": complaints, "outcomes": outcomes, "notes": notes,
-            **recall_evidence(f"Guest ID {guest_id}: previous complaints, preferences and staff notes.",
-                              guest_id=guest_id)}
+    memory = recall_evidence(f"Guest ID {guest_id}: previous complaints, preferences and staff notes.", guest_id=guest_id) if memory_on else OFF
+    return {"guest": guest, "complaints": complaints, "outcomes": outcomes, "notes": notes, **memory}
 
 
 @router.get("/guests")
-def guests(q: str = Query(default="", max_length=120), guest_id: int | None = None, memory_on: bool = True):
-    if not memory_on:
-        return {"guests": [], **OFF}
+def guests(q: str = Query(default="", max_length=120), guest_id: int | None = None, memory_on: bool = True,
+           _: Principal = Depends(current_principal)):
     if guest_id is not None:
-        return guest_history(guest_id)
+        return guest_history(guest_id, memory_on)
     if not q.strip():
         return {"guests": []}
     with closing(connect()) as conn:
@@ -102,7 +101,7 @@ def guests(q: str = Query(default="", max_length=120), guest_id: int | None = No
 
 
 @router.post("/note")
-def add_note(item: NoteRequest):
+def add_note(item: NoteRequest, _: Principal = Depends(current_principal)):
     guest_by_id(item.guest_id)
     with closing(connect()) as conn, conn:
         note_id = conn.execute(
@@ -116,13 +115,13 @@ def add_note(item: NoteRequest):
 
 
 @router.get("/rooms")
-def rooms():
+def rooms(_: Principal = Depends(current_principal)):
     with closing(connect()) as conn:
         return [dict(row) for row in conn.execute("SELECT * FROM rooms ORDER BY number")]
 
 
 @router.get("/memory-status/{receipt}")
-def memory_status(receipt: str, memory_on: bool = True):
+def memory_status(receipt: str, memory_on: bool = True, _: Principal = Depends(current_principal)):
     if not memory_on:
         return OFF
     if not re.fullmatch(r"[0-9a-f]{32}", receipt):
@@ -134,7 +133,7 @@ def memory_status(receipt: str, memory_on: bool = True):
 
 
 @router.post("/recommend-room")
-def recommend(item: RoomRequest):
+def recommend(item: RoomRequest, _: Principal = Depends(current_principal)):
     guest = guest_by_id(item.guest_id) if item.memory_on and item.guest_id is not None else None
     request = item.text
     if guest:
@@ -223,7 +222,7 @@ def pending():
 
 
 @router.post("/ask")
-def ask(item: AskRequest):
+def ask(item: AskRequest, _: Principal = Depends(current_principal)):
     text = item.text.casefold()
     room_match = re.search(r"\b(?:room\s*)?(\d{3})\b", text)
     room = item.room or (int(room_match[1]) if room_match else None)
@@ -242,7 +241,7 @@ def ask(item: AskRequest):
         elif item.guest_id is not None:
             intent = "guest"
     if intent in ("recommend", "why"):
-        result = recommend(item)
+        result = recommend(item, _)
         return {"answer": "The evidence and reasons for each room are listed below.", **result}
     if not item.memory_on:
         room_details = next((row for row in rooms() if row["number"] == room), None) if room else None
@@ -251,7 +250,7 @@ def ask(item: AskRequest):
         if item.guest_id is None:
             return {"answer": "Choose a guest in Guest history first."}
         return {"answer": "Saved preferences, notes, and complaint history are shown below.",
-                **guest_history(item.guest_id)}
+                **guest_history(item.guest_id, item.memory_on)}
     if intent == "room" and room is not None:
         result = room_history(room, category, item.guest_id)
         if pattern and result["memories"] and not result["conflicts"]:

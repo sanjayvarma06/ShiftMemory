@@ -2,6 +2,25 @@
 
 ShiftMemory is a fictional hotel reception demo. Log a complaint, hand it over to the next shift, record a repair, and use earlier outcomes to decide what to try next.
 
+## Security and operations (current branch)
+
+This branch adds an authenticated operations workflow. It is still a fictional demo and must not be used with real guest data until the deployment, retention, and privacy controls have been independently reviewed.
+
+- Set `SHIFTMEMORY_ENV=production` only for a protected deployment. Startup then refuses to run without both `SHIFTMEMORY_STAFF_TOKEN` and `SHIFTMEMORY_ADMIN_TOKEN`.
+- Send the appropriate token as `Authorization: Bearer <token>`. Staff can use operational routes; only an administrator can reset a demo.
+- Reset additionally requires `SHIFTMEMORY_DEMO_MODE=true`; it is disabled by default in production. It restores local SQLite fixtures only and never changes a Hindsight bank.
+- Development defaults are deliberately local-demo only. Do not expose a development service to the internet.
+
+The complaint lifecycle is **Draft → Open → In progress → Awaiting verification → Resolved**. A complaint can be amended, cancelled with a reason, or reopened. Cancellation is an auditable state rather than a deletion, and cancelled complaints are excluded from active briefing work.
+
+SQLite remains the source of operational facts. Hindsight is used for supporting experience evidence only. Memory OFF suppresses Hindsight retain/recall/reflect calls while preserving local complaint, guest, room, and briefing workflows. Failed retains are stored in a local retryable outbox; do not retry against a production bank without an approved operational process.
+
+`database.initialise()` applies additive SQLite migrations automatically. Run the test suite with the project virtual environment; it uses temporary SQLite databases and mocked provider boundaries:
+
+```powershell
+& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
 ## Run locally
 
 You need Python 3.11 or newer, Git, a Groq API key, and a Hindsight Cloud API key. Use PowerShell from the repository directory.

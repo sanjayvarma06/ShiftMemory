@@ -1,6 +1,8 @@
 # Deploy the final demo to Render
 
-Use a separate Free web service for the final branch. Keep the reviewed commit on `stage2` and leave the Stage 1 service running throughout verification.
+Use a separate service for the reviewed release branch and leave existing services untouched throughout verification. Do not deploy this audit branch until security and storage decisions have been approved.
+
+Before any production deployment, set `SHIFTMEMORY_ENV=production`, supply long random `SHIFTMEMORY_STAFF_TOKEN` and `SHIFTMEMORY_ADMIN_TOKEN` values through Render's secret environment settings, and leave `SHIFTMEMORY_DEMO_MODE=false`. A Render Free filesystem is not suitable for durable operational records.
 
 The clean delivery bank for this handover is `shiftmemory-final-541eb403`. It is already seeded and has no room 304 rehearsal history. Create a separate fresh bank for a hosted verification run that starts with room 304 empty, using the steps in [README.md](README.md).
 

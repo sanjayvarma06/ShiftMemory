@@ -51,10 +51,35 @@ def retain(content: str, receipt: str | None = None) -> str | None:
     return None
 
 
-def store_event(content: str, guest_name: str | None = None) -> dict:
-    receipt = uuid4().hex
-    warning = retain(private_text(content, guest_name), receipt)
-    return {"memory_message": warning, "memory_receipt": None if warning else receipt}
+def store_event(content: str, guest_name: str | None = None, event_key: str | None = None) -> dict:
+    """Persist a retryable local outbox record before retaining an external memory.
+
+    A stable receipt is also the Hindsight tag, so retrying an interrupted request does
+    not mint a second logical event. Existing callers without a key remain supported.
+    """
+    receipt = event_key or uuid4().hex
+    safe_content = private_text(content, guest_name)
+    with closing(connect()) as conn, conn:
+        existing = conn.execute("SELECT status,receipt,error FROM memory_outbox WHERE event_key=?", (receipt,)).fetchone()
+        if existing and existing["status"] == "ready":
+            return {"memory_message": None, "memory_receipt": existing["receipt"] or receipt, "memory_status": "ready"}
+        if not existing:
+            conn.execute("INSERT INTO memory_outbox(event_key,content,guest_name,receipt) VALUES (?,?,?,?)", (receipt, safe_content, guest_name, receipt))
+    warning = retain(safe_content, receipt)
+    with closing(connect()) as conn, conn:
+        conn.execute("UPDATE memory_outbox SET status=?,error=?,attempts=attempts+1,updated_at=? WHERE event_key=?",
+                     ("failed" if warning else "ready", warning, datetime.now(timezone.utc).isoformat(), receipt))
+    return {"memory_message": warning, "memory_receipt": None if warning else receipt,
+            "memory_status": "failed" if warning else "ready"}
+
+
+def retry_pending_memories(limit: int = 20) -> list[dict]:
+    """Retry failed local events; deliberately never touches any cloud bank otherwise."""
+    with closing(connect()) as conn:
+        rows = [dict(row) for row in conn.execute(
+            "SELECT event_key,content,guest_name FROM memory_outbox WHERE status='failed' ORDER BY id LIMIT ?", (limit,)
+        )]
+    return [store_event(row["content"], row["guest_name"], row["event_key"]) for row in rows]
 
 
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):
