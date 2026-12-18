@@ -1,0 +1,26 @@
+services:
+  - type: web
+    # A separate, disposable public demo. Never attach this Blueprint to an
+    # existing ShiftMemory service, production bank, or production database.
+    name: shiftmemory-demo-free
+    runtime: python
+    plan: free
+    autoDeployTrigger: "off"
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      # The Free filesystem is ephemeral. This path intentionally identifies
+      # the database as disposable rather than implying durable storage.
+      - key: SHIFTMEMORY_DB_PATH
+        value: /tmp/shiftmemory-demo-free.db
+      - key: SHIFTMEMORY_ENV
+        value: protected_demo
+      # Enter independent, strong values in Render's secret prompt. Do not use
+      # production credentials and do not commit the values to this repository.
+      - key: SHIFTMEMORY_STAFF_TOKEN
+        sync: false
+      - key: SHIFTMEMORY_ADMIN_TOKEN
+        sync: false
+      - key: SHIFTMEMORY_DEMO_MODE
+        value: "true"
