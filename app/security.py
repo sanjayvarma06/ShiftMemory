@@ -12,7 +12,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 bearer = HTTPBearer(auto_error=False)
 ENVIRONMENTS = {"development", "protected_demo", "production"}
 MIN_TOKEN_LENGTH = 32
-TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
+# Render's generated secret values are standard base64.  Permit that safe
+# encoding as well as URL-safe tokens, while keeping any padding at the end.
+TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_+/-]{32,256}={0,2}$")
 REPEATED_BLOCK = re.compile(r"^(.{1,16})\1+$")
 COMMON_WEAK_FRAGMENTS = (
     "password", "changeme", "letmein", "secret", "qwerty", "admin",

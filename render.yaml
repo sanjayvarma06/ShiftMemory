@@ -1,14 +1,20 @@
 services:
   - type: web
-    # This Blueprint is deliberately a review candidate, never the established
-    # production service. Create production manually after approval.
-    name: shiftmemory-audit-review
+    # This Blueprint creates only the isolated fictional-demo service. It must
+    # never be attached to an established production service or bank.
+    name: shiftmemory-demo-final
     runtime: python
-    plan: free
+    # Persistent disks require a paid single-instance service; never change
+    # this to Free for a demo that writes SQLite data.
+    plan: starter
     autoDeployTrigger: "off"
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
+    disk:
+      name: shiftmemory-demo-final-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: GROQ_API_KEY
         sync: false
@@ -21,10 +27,13 @@ services:
       - key: BANK_ID
         sync: false
       - key: SHIFTMEMORY_ENV
-        value: production
+        value: protected_demo
+      - key: SHIFTMEMORY_DB_PATH
+        value: /var/data/shiftmemory.db
       - key: SHIFTMEMORY_STAFF_TOKEN
-        sync: false
+        # Render generates distinct 256-bit base64 values at service creation.
+        generateValue: true
       - key: SHIFTMEMORY_ADMIN_TOKEN
-        sync: false
+        generateValue: true
       - key: SHIFTMEMORY_DEMO_MODE
-        value: "false"
+        value: "true"

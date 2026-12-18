@@ -58,6 +58,13 @@ class AuditFeatureTests(unittest.TestCase):
             "SHIFTMEMORY_ADMIN_TOKEN": secrets.token_urlsafe(32),
         }, clear=False):
             require_security_configuration()
+        # Render's CSPRNG-generated secret values are standard padded base64.
+        with patch.dict(os.environ, {
+            "SHIFTMEMORY_ENV": "production",
+            "SHIFTMEMORY_STAFF_TOKEN": "pN4x+Vp3/9M0Kf2ZpR7qLs8TnY1bCd4EwG6hJi0=",
+            "SHIFTMEMORY_ADMIN_TOKEN": "zW8r/Qm5+Xs2vN7LpC1dHg9TaE4kBj6YuF0oRi3=",
+        }, clear=False):
+            require_security_configuration()
 
     def test_only_authenticated_protected_demo_can_reset(self):
         with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_DEMO_MODE": "true"}, clear=False):

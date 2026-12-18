@@ -50,7 +50,7 @@ Skip the copy if `.env` already exists. Open the local file in an editor and set
 
 Keep real keys in the local ignored `.env` or in the hosting provider's environment settings. Add any custom SQLite file path to your local Git excludes if it sits inside the repository.
 
-Before upgrading an existing SQLite file, take a filesystem backup while the service is stopped. Startup applies additive columns and indexes; foreign-key upgrades for legacy tables require a reviewed rebuild migration before production use. SQLite WAL is configured once at initialization. Render Free storage is ephemeral and is suitable only for the fictional demo, not durable hotel operations.
+Before upgrading an existing SQLite file, take a filesystem backup while the service is stopped. Startup applies additive columns and indexes; foreign-key upgrades for legacy tables require a reviewed rebuild migration before production use. SQLite WAL is configured once at initialization. Any hosted demo that writes SQLite records requires a persistent disk and backup procedure; Render Free storage is ephemeral and must not be used for that purpose.
 
 ```powershell
 & .\.venv\Scripts\python.exe seed.py
@@ -100,7 +100,7 @@ Room 203 should show unsuccessful router restarts. Room 207's lasting pipe repai
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The automated suite uses temporary SQLite databases and controlled SDK boundaries. Test the live provider flow separately with fictional inputs in a rehearsal bank. Use the [Render delivery guide](DEPLOY_RENDER.md) to verify the hosted build. Render's free service can cold-start, and its filesystem is temporary. The public demo has an in-process request limit and is intended for fictional data only.
+The automated suite uses temporary SQLite databases and controlled SDK boundaries. Test the live provider flow separately with fictional inputs in a new disposable bank. Use the [Render delivery guide](DEPLOY_RENDER.md) to verify the hosted build. The protected demo uses a single persistent-disk service and is intended for fictional data only.
 
 ## How we used Band
 
