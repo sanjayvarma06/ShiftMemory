@@ -48,11 +48,23 @@ class ComplaintUpdate(BaseModel):
     deadline: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)] = None
     assigned_to: StaffName | None = None
     staff_name: StaffName = 'Reception'
+    memory_on: bool = False
 
 class CancelInput(BaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=600)]
     staff_name: StaffName = 'Reception'
+    memory_on: bool = False
 
 class VerifyInput(BaseModel):
     staff_name: StaffName = 'Reception'
     verified: bool = True
+
+class TaskInput(BaseModel):
+    complaint_id: int | None = Field(default=None, gt=0)
+    room: int | None = Field(default=None, gt=0)
+    guest_id: int | None = Field(default=None, gt=0)
+    description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=600)]
+    deadline: Annotated[str | None, StringConstraints(strip_whitespace=True, max_length=100)] = None
+
+class TaskUpdate(BaseModel):
+    status: Literal['open', 'awaiting_check', 'completed', 'cancelled'] | None = None

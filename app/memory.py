@@ -1,7 +1,7 @@
 """The Hindsight SDK boundary for ShiftMemory writes and reads."""
 from __future__ import annotations
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import re
 from uuid import uuid4
@@ -74,12 +74,27 @@ def store_event(content: str, guest_name: str | None = None, event_key: str | No
 
 
 def retry_pending_memories(limit: int = 20) -> list[dict]:
-    """Retry failed local events; deliberately never touches any cloud bank otherwise."""
+    """Retry pending/failed events with bounded exponential backoff.
+
+    The outbox is deliberately retried by an authenticated operation rather than a
+    startup side effect, so an unavailable provider cannot block local operations.
+    """
     with closing(connect()) as conn:
         rows = [dict(row) for row in conn.execute(
-            "SELECT event_key,content,guest_name FROM memory_outbox WHERE status='failed' ORDER BY id LIMIT ?", (limit,)
+            "SELECT event_key,content,guest_name,attempts,updated_at FROM memory_outbox WHERE status IN ('pending','failed') AND attempts < 5 ORDER BY updated_at,id LIMIT ?", (limit,)
         )]
-    return [store_event(row["content"], row["guest_name"], row["event_key"]) for row in rows]
+    now = datetime.now(timezone.utc)
+    eligible = []
+    for row in rows:
+        try:
+            updated = datetime.fromisoformat(row["updated_at"]).astimezone(timezone.utc)
+        except (TypeError, ValueError):
+            updated = datetime.min.replace(tzinfo=timezone.utc)
+        # 2, 4, 8, 16, 32 seconds: enough to avoid hammering the provider while
+        # remaining practical for the protected manual retry control.
+        if now - updated >= timedelta(seconds=2 ** max(1, row["attempts"])):
+            eligible.append(row)
+    return [store_event(row["content"], row["guest_name"], row["event_key"]) for row in eligible]
 
 
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):

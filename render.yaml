@@ -18,3 +18,11 @@ services:
         value: https://api.hindsight.ai
       - key: BANK_ID
         sync: false
+      - key: SHIFTMEMORY_ENV
+        value: production
+      - key: SHIFTMEMORY_STAFF_TOKEN
+        sync: false
+      - key: SHIFTMEMORY_ADMIN_TOKEN
+        sync: false
+      - key: SHIFTMEMORY_DEMO_MODE
+        value: "false"

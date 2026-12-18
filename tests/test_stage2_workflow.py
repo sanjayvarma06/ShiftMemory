@@ -161,8 +161,8 @@ class ComplaintWorkflowTests(unittest.TestCase):
     def test_ui_uses_text_for_stored_descriptions(self):
         page = self.client.get("/")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("e.textContent=t", page.text)
+        self.assertIn("n.textContent=text", page.text)
         self.assertIn("c.description", page.text)
         self.assertNotRegex(page.text, r"innerHTML|outerHTML|insertAdjacentHTML")
-        self.assertIn('d.needs_fallback_form', page.text)
+        self.assertIn('needs_fallback_form', page.text)
         self.assertIn("complaintForm", page.text)

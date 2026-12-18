@@ -106,10 +106,11 @@ def add_note(item: NoteRequest, _: Principal = Depends(current_principal)):
     with closing(connect()) as conn, conn:
         note_id = conn.execute(
             "INSERT INTO staff_notes(guest_id,text,staff_name) VALUES (?,?,?)",
-            (item.guest_id, item.text, item.staff_name),
+            (item.guest_id, item.text, _.name),
         ).lastrowid
     memory = store_event(
-        f"Guest ID {item.guest_id}: staff note by {item.staff_name}: {item.text}"
+        f"Guest ID {item.guest_id}: staff note by {_.name}: {item.text}",
+        event_key=f"{(1 << 126) + note_id:032x}",
     ) if item.memory_on else {}
     return {"saved": True, "note_id": note_id, **memory}
 

@@ -20,17 +20,19 @@ class DeliveryTests(unittest.TestCase):
         self.enterContext(patch.object(database, "DB_PATH", Path(temp) / "reset.db"))
         sdk = self.enterContext(patch("app.memory.Hindsight"))
         seeding_sdk = self.enterContext(patch("seed.Hindsight"))
-        with TestClient(app) as client:
+        auth = {"Authorization": "Bearer admin-test-token-123"}
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_DEMO_MODE": "true",
+                                     "SHIFTMEMORY_STAFF_TOKEN": "staff-test-token-123", "SHIFTMEMORY_ADMIN_TOKEN": "admin-test-token-123"}), TestClient(app) as client:
             with closing(database.connect()) as conn, conn:
                 guest = conn.execute("SELECT id FROM guests WHERE name='Mr. Rao'").fetchone()[0]
                 conn.execute("INSERT INTO staff_notes(guest_id,text,staff_name) VALUES (?, 'local note', 'Test')", (guest,))
                 conn.execute("INSERT INTO complaints(room,category,description) VALUES (304,'ac','local complaint')")
                 conn.execute("UPDATE rooms SET status='occupied' WHERE number=308")
                 conn.execute("INSERT INTO memory_seed VALUES ('retained-bank','stage2-v1')")
-            self.assertEqual(client.post("/reset", json={"confirm": False}).status_code, 400)
+            self.assertEqual(client.post("/reset", json={"confirm": False}, headers=auth).status_code, 400)
             with closing(database.connect()) as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM complaints").fetchone()[0], 39)
-            self.assertEqual(client.post("/reset", json={"confirm": True}).json(),
+            self.assertEqual(client.post("/reset", json={"confirm": True}, headers=auth).json(),
                              {"reset": True, "memory_changed": False})
             with closing(database.connect()) as conn:
                 counts = {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

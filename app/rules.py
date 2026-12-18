@@ -5,7 +5,7 @@ from .database import connect
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-FAILED = {"failed", "worked, did not last", "did not last"}
+FAILED = {"failed", "did_not_last", "worked, did not last", "did not last"}
 CONFIRMED = {"worked", "confirmed", "fixed", "resolved", "successful"}
 
 def stamp(value):

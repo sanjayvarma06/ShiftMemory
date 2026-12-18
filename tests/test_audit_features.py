@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -10,6 +11,8 @@ from fastapi.testclient import TestClient
 from app import database
 from app.main import app
 from app.schemas import ComplaintExtract
+from app.rules import fault_states
+from app.security import require_security_configuration
 
 
 class AuditFeatureTests(unittest.TestCase):
@@ -28,6 +31,14 @@ class AuditFeatureTests(unittest.TestCase):
         self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers=self.staff).status_code, 403)
         self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers={"Authorization": "Bearer admin-test-token"}).status_code, 403)
 
+    def test_production_rejects_missing_or_equal_tokens(self):
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": "", "SHIFTMEMORY_ADMIN_TOKEN": ""}, clear=False):
+            with self.assertRaises(RuntimeError):
+                require_security_configuration()
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": "same-token-12345", "SHIFTMEMORY_ADMIN_TOKEN": "same-token-12345"}, clear=False):
+            with self.assertRaises(RuntimeError):
+                require_security_configuration()
+
     def test_idempotent_lifecycle_cancel_and_memory_off_guest_history(self):
         extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
         with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
@@ -43,3 +54,54 @@ class AuditFeatureTests(unittest.TestCase):
             self.assertEqual(reopened.json()["status"], "open")
             guests = self.client.get("/guests", params={"q": "Rao", "memory_on": False}, headers=self.staff).json()
             self.assertTrue(guests["guests"])
+
+    def test_result_codes_and_verification_drive_fault_rules(self):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        complaint = {"id": 1, "room": 204, "category": "ac", "status": "open", "created_at": now}
+        failed = {"complaint_id": 1, "created_at": now, "action_type": "repair", "result": "did_not_last", "action": "Drain"}
+        self.assertEqual(len(fault_states([complaint], [failed])[0]["failed_attempts"]), 1)
+        unverified = {**failed, "result": "worked_not_verified"}
+        self.assertIsNone(fault_states([complaint], [unverified])[0]["resolution"])
+        workaround = {**failed, "action_type": "workaround", "result": "worked"}
+        self.assertIsNone(fault_states([complaint], [workaround])[0]["resolution"])
+
+    def test_worked_outcome_is_verified_before_it_can_clear_a_fault(self):
+        extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
+        with patch("app.main.extract_complaint", return_value=extracted), patch("app.main.store_event", return_value={}):
+            complaint = self.client.post("/complaint", json={"text": "Room 204 AC not cooling", "memory_on": False}, headers=self.staff).json()
+            outcome = self.client.post("/outcome", json={
+                "complaint_id": complaint["complaint_id"], "action": "Cleared drain", "action_type": "repair",
+                "result": "worked", "result_note": "Guest asked us to verify", "memory_on": False,
+            }, headers=self.staff)
+            self.assertEqual(outcome.status_code, 200)
+            detail = self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()
+            self.assertEqual(detail["complaint"]["status"], "awaiting_verification")
+            self.assertIn("worked_not_verified", [row["result"] for row in detail["timeline"] if row["event_type"] == "outcome"])
+            verified = self.client.post(f"/complaint/{complaint['complaint_id']}/verify", json={"verified": True}, headers=self.staff)
+            self.assertEqual(verified.json()["status"], "resolved")
+            detail = self.client.get(f"/complaint/{complaint['complaint_id']}", headers=self.staff).json()
+            self.assertIn("worked", [row["result"] for row in detail["timeline"] if row["event_type"] == "outcome"])
+
+    def test_task_creation_and_completion_are_authenticated(self):
+        task = self.client.post("/task", json={"room": 204, "description": "Check AC", "deadline": "in 2 hours"}, headers=self.staff)
+        self.assertEqual(task.status_code, 200)
+        done = self.client.patch(f"/task/{task.json()['task_id']}", json={"status": "completed"}, headers=self.staff)
+        self.assertEqual(done.json()["status"], "completed")
+        tasks = self.client.get("/tasks", headers=self.staff).json()["tasks"]
+        self.assertEqual(next(row for row in tasks if row["id"] == task.json()["task_id"])["assigned_to"], "Staff")
+
+    def test_outbox_retry_is_stable_and_bounded(self):
+        from datetime import datetime, timedelta, timezone
+        from app.memory import retry_pending_memories, store_event
+        with patch("app.memory.retain", return_value="Memory save failed: TimeoutError. The record is saved in SQLite."):
+            failed = store_event("Room 204; complaint ac: still warm.", event_key="f" * 32)
+        self.assertEqual(failed["memory_status"], "failed")
+        with closing(database.connect()) as conn, conn:
+            conn.execute("UPDATE memory_outbox SET updated_at=? WHERE event_key=?", ((datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat(), "f" * 32))
+        with patch("app.memory.retain", return_value=None) as retain:
+            retried = retry_pending_memories()
+            self.assertEqual(len(retried), 1)
+            self.assertEqual(retried[0]["memory_status"], "ready")
+            self.assertEqual(retain.call_count, 1)
+            self.assertEqual(retry_pending_memories(), [])

@@ -26,8 +26,7 @@ def production() -> bool:
 
 
 def demo_mode() -> bool:
-    # Local development is a contained demo by default; production must opt in.
-    return os.getenv("SHIFTMEMORY_DEMO_MODE", "true" if not production() else "false").lower() == "true"
+    return os.getenv("SHIFTMEMORY_DEMO_MODE", "false").lower() == "true"
 
 
 def _token(role: str) -> str | None:
@@ -36,18 +35,19 @@ def _token(role: str) -> str | None:
 
 def security_ready() -> bool:
     """Production must never silently expose operational data."""
-    return bool(_token("staff") and _token("admin"))
+    staff, admin = _token("staff"), _token("admin")
+    return bool(staff and admin and len(staff) >= 16 and len(admin) >= 16 and not hmac.compare_digest(staff, admin))
 
 
 def require_security_configuration() -> None:
     if production() and not security_ready():
-        raise RuntimeError("Production requires SHIFTMEMORY_STAFF_TOKEN and SHIFTMEMORY_ADMIN_TOKEN.")
+        raise RuntimeError("Production requires distinct SHIFTMEMORY_STAFF_TOKEN and SHIFTMEMORY_ADMIN_TOKEN values of at least 16 characters.")
 
 
 def current_principal(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> Principal:
-    # Local development is deliberately explicit in docs; production always requires credentials.
+    # An unconfigured local server may be used for read/write development, but never as admin.
     if not production() and not _token("staff") and not _token("admin"):
-        return Principal("Local development", "admin")
+        return Principal("Local development", "staff")
     supplied = credentials.credentials if credentials else ""
     if (staff := _token("staff")) and hmac.compare_digest(supplied, staff):
         return Principal("Staff", "staff")

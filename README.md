@@ -26,7 +26,7 @@ SQLite remains the source of operational facts. Hindsight is used for supporting
 You need Python 3.11 or newer, Git, a Groq API key, and a Hindsight Cloud API key. Use PowerShell from the repository directory.
 
 ```powershell
-git switch stage2
+git switch uiux-audit-redesign
 py -3 -m venv .venv
 & .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
@@ -44,6 +44,8 @@ Skip the copy if `.env` already exists. Open the local file in an editor and set
 | `SHIFTMEMORY_DB_PATH` | Optional local SQLite file. Defaults to `shiftmemory.db` in the repository |
 
 Keep real keys in the local ignored `.env` or in the hosting provider's environment settings. Add any custom SQLite file path to your local Git excludes if it sits inside the repository.
+
+Before upgrading an existing SQLite file, take a filesystem backup while the service is stopped. Startup applies additive columns and indexes; foreign-key upgrades for legacy tables require a reviewed rebuild migration before production use. SQLite WAL is configured once at initialization. Render Free storage is ephemeral and is suitable only for the fictional demo, not durable hotel operations.
 
 ```powershell
 & .\.venv\Scripts\python.exe seed.py
