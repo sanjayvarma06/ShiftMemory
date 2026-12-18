@@ -46,4 +46,3 @@ class FreeDeploymentTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM rooms").fetchone()[0], original_rooms)
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM complaints WHERE description='Temporary demo entry'").fetchone()[0], 0)
                 self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
-
