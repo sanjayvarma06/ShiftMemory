@@ -129,15 +129,24 @@ def _current_provenance(event_key: str) -> bool:
             return False
         kind = provenance.get("kind")
         if kind == "complaint":
-            row = conn.execute("SELECT status,updated_at FROM complaints WHERE id=?", (provenance.get("complaint_id"),)).fetchone()
-            return bool(row and row["status"] != "cancelled" and row["updated_at"] == provenance.get("revision"))
+            complaint_id = provenance.get("complaint_id")
+            row = conn.execute("SELECT status,updated_at FROM complaints WHERE id=?", (complaint_id,)).fetchone()
+            superseded = conn.execute(
+                "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (complaint_id,)
+            ).fetchone()
+            return bool(row and not superseded and row["status"] != "cancelled"
+                        and row["updated_at"] == provenance.get("revision"))
         if kind == "outcome":
             row = conn.execute(
                 """SELECT c.status,c.updated_at FROM outcomes o JOIN complaints c ON c.id=o.complaint_id
                    WHERE o.id=? AND o.complaint_id=?""",
                 (provenance.get("outcome_id"), provenance.get("complaint_id")),
             ).fetchone()
-            return bool(row and row["status"] != "cancelled" and row["updated_at"] == provenance.get("revision"))
+            superseded = conn.execute(
+                "SELECT 1 FROM complaints WHERE supersedes_id=? LIMIT 1", (provenance.get("complaint_id"),)
+            ).fetchone()
+            return bool(row and not superseded and row["status"] != "cancelled"
+                        and row["updated_at"] == provenance.get("revision"))
         if kind == "note":
             return bool(conn.execute("SELECT 1 FROM staff_notes WHERE id=? AND guest_id=?",
                                      (provenance.get("note_id"), provenance.get("guest_id"))).fetchone())
@@ -146,7 +155,12 @@ def _current_provenance(event_key: str) -> bool:
 
 
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):
-    """Return only matching evidence and distinguish failed retrieval from no history."""
+    """Return only current, locally-provenanced evidence for operational use.
+
+    Cloud records cannot be deleted retrospectively.  A recalled record without a
+    ready local provenance row, or whose source is no longer current, is therefore
+    deliberately discarded rather than passed to an operational response.
+    """
     try:
         sdk, bank = client_settings()
         options = {"tags": [f"shiftmemory-event-{receipt}"], "tags_match": "any_strict"} if receipt else {}
@@ -157,7 +171,7 @@ def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=No
         return {"memories": [], "historical_memories": [], "memory_status": "failed",
                 "memory_error": f"Hindsight recall failed: {type(error).__name__}."}
     chunks = response.chunks or {}
-    found, historical = [], []
+    found, suppressed = [], 0
     for result in response.results:
         source = chunks.get(result.chunk_id)
         evidence = source.text if source else result.text
@@ -171,12 +185,12 @@ def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=No
         if marker and _current_provenance(marker.group(1).lower()):
             if evidence not in found:
                 found.append(evidence)
-        elif evidence not in historical:
-            # Existing untagged cloud records and corrections remain visible only
-            # as unverified history; never use them as current facts or reflection input.
-            historical.append(evidence)
-    return {"memories": found, "historical_memories": historical,
-            "memory_status": "ready" if found else ("historical" if historical else "no_history")}
+        else:
+            # Do not expose untagged, cancelled, amended, superseded, or correction
+            # content to operational routes.  SQLite remains the auditable source.
+            suppressed += 1
+    return {"memories": found, "historical_memories": [],
+            "memory_status": "ready" if found else ("suppressed" if suppressed else "no_history")}
 
 
 def reflect_pattern(query, evidence):

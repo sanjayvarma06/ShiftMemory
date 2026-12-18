@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import re
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException
@@ -10,6 +11,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 bearer = HTTPBearer(auto_error=False)
 ENVIRONMENTS = {"development", "protected_demo", "production"}
+MIN_TOKEN_LENGTH = 32
+TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{32,256}$")
+REPEATED_BLOCK = re.compile(r"^(.{1,16})\1+$")
+COMMON_WEAK_FRAGMENTS = (
+    "password", "changeme", "letmein", "secret", "qwerty", "admin",
+    "staff", "token", "test", "demo", "example", "123456",
+)
+PREDICTABLE_SEQUENCES = (
+    "abcdefghijklmnopqrstuvwxyz", "0123456789", "qwertyuiopasdfghjklzxcvbnm",
+)
 
 
 @dataclass(frozen=True)
@@ -37,10 +48,29 @@ def _token(role: str) -> str | None:
     return os.getenv(f"SHIFTMEMORY_{role.upper()}_TOKEN")
 
 
+def strong_token(value: str | None) -> bool:
+    """Reject known weak token shapes; deployments must still use a CSPRNG.
+
+    Validation cannot prove secret entropy, but it prevents the predictable values
+    that previously passed a length-only production check.
+    """
+    if not value or len(value) < MIN_TOKEN_LENGTH or not TOKEN_PATTERN.fullmatch(value):
+        return False
+    folded = value.casefold()
+    if len(set(value)) < 12 or REPEATED_BLOCK.fullmatch(value):
+        return False
+    if any(fragment in folded for fragment in COMMON_WEAK_FRAGMENTS):
+        return False
+    return not any(sequence[index:index + 8] in folded
+                   for sequence in PREDICTABLE_SEQUENCES
+                   for index in range(len(sequence) - 7))
+
+
 def security_ready() -> bool:
     """Production must never silently expose operational data."""
     staff, admin = _token("staff"), _token("admin")
-    return bool(staff and admin and len(staff) >= 16 and len(admin) >= 16 and not hmac.compare_digest(staff, admin))
+    return bool(strong_token(staff) and strong_token(admin)
+                and not hmac.compare_digest(staff, admin))
 
 
 def require_security_configuration() -> None:
@@ -49,7 +79,8 @@ def require_security_configuration() -> None:
     if (mode in {"protected_demo", "production"} or configured) and not security_ready():
         raise RuntimeError(
             "Protected demo and production require distinct SHIFTMEMORY_STAFF_TOKEN and "
-            "SHIFTMEMORY_ADMIN_TOKEN values of at least 16 characters."
+            "SHIFTMEMORY_ADMIN_TOKEN values generated with a CSPRNG, at least 32 characters long, "
+            "and not matching known weak patterns."
         )
 
 

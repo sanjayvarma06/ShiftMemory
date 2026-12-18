@@ -1,5 +1,6 @@
 """Security and complaint-lifecycle regressions introduced by the UI/UX audit."""
 import os
+import secrets
 import tempfile
 import unittest
 from contextlib import closing
@@ -17,36 +18,52 @@ from app.schemas import ComplaintExtract
 from app.rules import fault_states
 from app.security import require_security_configuration
 
+STAFF_TOKEN = "Z9rQ2_xLm7Vd4Np8Hs1Wk6Cy0Bg5Tf3J"
+ADMIN_TOKEN = "R4vM8q_X2Ld7Hs0Kc5Wp9By1Gn6Tf3Ja"
+
 
 class AuditFeatureTests(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(database, "DB_PATH", Path(folder) / "audit.db"))
         self.enterContext(patch.dict(os.environ, {
-            "SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": "staff-test-token",
-            "SHIFTMEMORY_ADMIN_TOKEN": "admin-test-token", "SHIFTMEMORY_DEMO_MODE": "false",
+            "SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": STAFF_TOKEN,
+            "SHIFTMEMORY_ADMIN_TOKEN": ADMIN_TOKEN, "SHIFTMEMORY_DEMO_MODE": "false",
         }, clear=False))
         self.client = self.enterContext(TestClient(app))
-        self.staff = {"Authorization": "Bearer staff-test-token"}
+        self.staff = {"Authorization": f"Bearer {STAFF_TOKEN}"}
 
     def test_sensitive_routes_require_authentication_and_reset_requires_demo_admin(self):
         self.assertEqual(self.client.get("/guests", params={"q": "Rao"}).status_code, 401)
         self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers=self.staff).status_code, 403)
-        self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers={"Authorization": "Bearer admin-test-token"}).status_code, 403)
+        self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}).status_code, 403)
 
     def test_production_rejects_missing_or_equal_tokens(self):
         with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": "", "SHIFTMEMORY_ADMIN_TOKEN": ""}, clear=False):
             with self.assertRaises(RuntimeError):
                 require_security_configuration()
-        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": "same-token-12345", "SHIFTMEMORY_ADMIN_TOKEN": "same-token-12345"}, clear=False):
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": STAFF_TOKEN, "SHIFTMEMORY_ADMIN_TOKEN": STAFF_TOKEN}, clear=False):
             with self.assertRaises(RuntimeError):
                 require_security_configuration()
+        for weak in ("short", "a" * 32, "password-password-password-password", "abcdefghijklmnopqrstuvwxyzABCDEF"):
+            with self.subTest(weak=weak), patch.dict(os.environ, {
+                "SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": weak,
+                "SHIFTMEMORY_ADMIN_TOKEN": ADMIN_TOKEN,
+            }, clear=False):
+                with self.assertRaises(RuntimeError):
+                    require_security_configuration()
+        with patch.dict(os.environ, {
+            "SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_STAFF_TOKEN": secrets.token_urlsafe(32),
+            "SHIFTMEMORY_ADMIN_TOKEN": secrets.token_urlsafe(32),
+        }, clear=False):
+            require_security_configuration()
 
     def test_only_authenticated_protected_demo_can_reset(self):
         with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "production", "SHIFTMEMORY_DEMO_MODE": "true"}, clear=False):
-            self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers={"Authorization": "Bearer admin-test-token"}).status_code, 403)
+            self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}).status_code, 403)
         with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "protected_demo", "SHIFTMEMORY_DEMO_MODE": "true"}, clear=False):
-            self.assertEqual(self.client.post("/reset", json={"confirm": False}, headers={"Authorization": "Bearer admin-test-token"}).status_code, 400)
+            self.assertEqual(self.client.post("/reset", json={"confirm": True}, headers=self.staff).status_code, 403)
+            self.assertEqual(self.client.post("/reset", json={"confirm": False}, headers={"Authorization": f"Bearer {ADMIN_TOKEN}"}).status_code, 400)
 
     def test_idempotent_lifecycle_cancel_and_memory_off_guest_history(self):
         extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")
@@ -112,25 +129,30 @@ class AuditFeatureTests(unittest.TestCase):
                 pending_ids = {item["id"] for items in pending["briefing"].values() for item in items if item["kind"] == "complaint"}
                 self.assertIn(complaint_id, pending_ids)
 
-    def test_recall_filters_cancelled_amended_and_correction_events_but_keeps_unrelated_current_memory(self):
+    def test_operational_recall_suppresses_obsolete_and_unprovenanced_evidence(self):
         from app.memory import recall_evidence, store_event
         now = datetime.now(timezone.utc).isoformat()
         with closing(database.connect()) as conn, conn:
             cancelled_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Cancelled','cancelled',?)", (now,)).lastrowid
             amended_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Amended','open',?)", (now,)).lastrowid
+            superseded_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Superseded','open',?)", (now,)).lastrowid
             current_id = conn.execute("INSERT INTO complaints(room,category,description,status,updated_at) VALUES (204,'ac','Current','open',?)", (now,)).lastrowid
+            conn.execute("INSERT INTO complaints(room,category,description,status,updated_at,supersedes_id) VALUES (204,'ac','Replacement','open',?,?)", (now, superseded_id))
         with patch("app.memory.retain", return_value=None):
             store_event("Room 204; complaint ac: cancelled source.", event_key="1" * 32,
                         provenance={"kind": "complaint", "complaint_id": cancelled_id, "revision": now})
             store_event("Room 204; complaint ac: amended source.", event_key="2" * 32,
                         provenance={"kind": "complaint", "complaint_id": amended_id, "revision": now})
-            store_event("Room 204; complaint ac: current source.", event_key="3" * 32,
+            store_event("Room 204; complaint ac: superseded source.", event_key="3" * 32,
+                        provenance={"kind": "complaint", "complaint_id": superseded_id, "revision": now})
+            store_event("Room 204; complaint ac: current source.", event_key="4" * 32,
                         provenance={"kind": "complaint", "complaint_id": current_id, "revision": now})
-            store_event("Room 204; complaint ac: correction source.", event_key="4" * 32,
+            store_event("Room 204; complaint ac: correction source.", event_key="5" * 32,
                         provenance={"kind": "correction", "complaint_id": current_id, "revision": now})
         with closing(database.connect()) as conn, conn:
             conn.execute("UPDATE complaints SET updated_at=? WHERE id=?", (datetime.now(timezone.utc).isoformat(), amended_id))
             rows = [row["content"] for row in conn.execute("SELECT content FROM memory_outbox ORDER BY event_key")]
+        rows.append("Room 204; complaint ac: unprovenanced cloud source.")
 
         class FakeSDK:
             def __enter__(self): return self
@@ -142,7 +164,24 @@ class AuditFeatureTests(unittest.TestCase):
             recalled = recall_evidence("Room 204 AC history", rooms=(204,), category="ac")
         self.assertEqual(len(recalled["memories"]), 1)
         self.assertIn("current source", recalled["memories"][0])
-        self.assertEqual(len(recalled["historical_memories"]), 3)
+        self.assertEqual(recalled["historical_memories"], [])
+        self.assertNotIn("cancelled source", str(recalled))
+        self.assertNotIn("amended source", str(recalled))
+        self.assertNotIn("superseded source", str(recalled))
+        self.assertNotIn("correction source", str(recalled))
+        self.assertNotIn("unprovenanced cloud source", str(recalled))
+
+    def test_operational_routes_drop_suppressed_memory_before_answers_or_reflection(self):
+        obsolete = {"memories": [], "historical_memories": ["cancelled room history"], "memory_status": "suppressed"}
+        with patch("app.intelligence.recall_evidence", return_value=obsolete), \
+             patch("app.intelligence.reflect_pattern") as reflect:
+            recommendation = self.client.post("/recommend-room", json={"text": "quiet", "memory_on": True}, headers=self.staff).json()
+            answer = self.client.post("/ask", json={"text": "Why does room 204 AC keep failing?", "memory_on": True}, headers=self.staff).json()
+        self.assertEqual(recommendation["historical_memories"], [])
+        self.assertNotIn("cancelled room history", str(recommendation))
+        self.assertEqual(answer["historical_memories"], [])
+        self.assertNotIn("cancelled room history", str(answer))
+        reflect.assert_not_called()
 
     def test_result_codes_and_verification_drive_fault_rules(self):
         from datetime import datetime, timezone
@@ -152,8 +191,16 @@ class AuditFeatureTests(unittest.TestCase):
         self.assertEqual(len(fault_states([complaint], [failed])[0]["failed_attempts"]), 1)
         unverified = {**failed, "result": "worked_not_verified"}
         self.assertIsNone(fault_states([complaint], [unverified])[0]["resolution"])
+        self.assertTrue(fault_states([complaint], [unverified])[0]["unresolved"])
         workaround = {**failed, "action_type": "workaround", "result": "worked"}
         self.assertIsNone(fault_states([complaint], [workaround])[0]["resolution"])
+        self.assertTrue(fault_states([complaint], [workaround])[0]["unresolved"])
+        service = {**failed, "action_type": "service", "result": "worked"}
+        self.assertIsNone(fault_states([complaint], [service])[0]["resolution"])
+        self.assertTrue(fault_states([complaint], [service])[0]["unresolved"])
+        verified = {**failed, "result": "worked"}
+        closed = {**complaint, "status": "resolved"}
+        self.assertIsNotNone(fault_states([closed], [verified])[0]["resolution"])
 
     def test_worked_outcome_is_verified_before_it_can_clear_a_fault(self):
         extracted = ComplaintExtract(room=204, category="ac", description="AC not cooling")

@@ -66,6 +66,15 @@ def recorded_faults():
     return fault_states(*load_history())
 
 
+def operational_recall(*args, **kwargs):
+    """Defence in depth: never return non-current recall content from this router."""
+    result = recall_evidence(*args, **kwargs)
+    # recall_evidence already fails closed.  Keep this boundary in case an SDK
+    # adapter or test double returns a legacy historical payload.
+    result["historical_memories"] = []
+    return result
+
+
 def guest_by_id(guest_id):
     with closing(connect()) as conn:
         row = conn.execute("SELECT id,name,preferences,needs,note FROM guests WHERE id=?", (guest_id,)).fetchone()
@@ -82,7 +91,7 @@ def guest_history(guest_id, memory_on=True):
             "SELECT text,staff_name,created_at FROM staff_notes WHERE guest_id=? ORDER BY id DESC",
             (guest_id,),
         )]
-    memory = recall_evidence(f"Guest ID {guest_id}: previous complaints, preferences and staff notes.", guest_id=guest_id) if memory_on else OFF
+    memory = operational_recall(f"Guest ID {guest_id}: previous complaints, preferences and staff notes.", guest_id=guest_id) if memory_on else OFF
     return {"guest": guest, "complaints": complaints, "outcomes": outcomes, "notes": notes, **memory}
 
 
@@ -154,14 +163,13 @@ def recommend(item: RoomRequest, _: Principal = Depends(current_principal)):
     query = f"Room recommendations for {request}. Recent hotel faults and repairs for {scope}."
     if guest:
         query += f" Guest ID {guest['id']} preferences."
-    memory = recall_evidence(query, rooms=relevant) if relevant else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
+    memory = operational_recall(query, rooms=relevant) if relevant else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
     if guest:
-        preferences = recall_evidence(
+        preferences = operational_recall(
             f"Guest ID {guest['id']} preferences, accessibility and past room experiences.",
             guest_id=guest["id"],
         )
         memory["memories"] += preferences["memories"]
-        memory["historical_memories"] = memory.get("historical_memories", []) + preferences.get("historical_memories", [])
         if preferences["memory_status"] == "failed":
             memory.update(memory_status="failed", memory_error=preferences["memory_error"])
         elif memory["memories"] and memory["memory_status"] != "failed":
@@ -205,14 +213,13 @@ def room_history(room, category=None, guest_id=None, current_id=None, memory_on=
     ):
         answer += " Call a technician and share the unsuccessful repair attempts below."
     query = f"Room {room} {category or ''} complaints, what repair actions were tried and how did they turn out?"
-    memory = recall_evidence(query, rooms=(room,), category=category) if memory_on else OFF
+    memory = operational_recall(query, rooms=(room,), category=category) if memory_on else OFF
     if not attempts and not conflicting and memory["memories"]:
         answer = "SQLite has no previous action for this issue. Check the recalled Hindsight records below."
     if guest_id is not None and memory_on:
-        guest_memory = recall_evidence(f"Guest ID {guest_id}: room {room} {category or ''} complaint history.",
+        guest_memory = operational_recall(f"Guest ID {guest_id}: room {room} {category or ''} complaint history.",
                                        guest_id=guest_id)
         memory["memories"] += guest_memory["memories"]
-        memory["historical_memories"] = memory.get("historical_memories", []) + guest_memory.get("historical_memories", [])
         if guest_memory["memory_status"] == "failed":
             memory.update(memory_status="failed", memory_error=guest_memory["memory_error"])
         elif memory["memories"] and memory["memory_status"] != "failed":
@@ -290,7 +297,7 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
         warnings = [state for state in recorded_faults() if state["warning"]]
         scope = tuple(sorted({state["room"] for state in warnings}))
         query = "Recurring hotel faults and failed repairs in " + ", ".join(f"room {n}" for n in scope)
-        memory = recall_evidence(query, rooms=scope) if scope else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
+        memory = operational_recall(query, rooms=scope) if scope else {"memories": [], "historical_memories": [], "memory_status": "no_history"}
         result = {"answer": "Current work and repeat-fault warnings are shown below." if intent == "pending"
                   else ("Repeat-fault warnings and their evidence are shown below." if warnings
                         else "No repeat faults meet the threshold."), "faults": warnings, **memory}

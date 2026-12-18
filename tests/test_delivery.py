@@ -1,5 +1,6 @@
 """Stage 4 delivery checks for reset, API quotas and outbound keys."""
 import os
+import sqlite3
 import tempfile
 import unittest
 from contextlib import closing
@@ -12,6 +13,11 @@ from app import database
 from app.main import app
 from app.privacy import redact_outbound
 from app.rate_limit import RateLimit
+import seed
+
+
+STAFF_TOKEN = "Z9rQ2_xLm7Vd4Np8Hs1Wk6Cy0Bg5Tf3J"
+ADMIN_TOKEN = "R4vM8q_X2Ld7Hs0Kc5Wp9By1Gn6Tf3Ja"
 
 
 class DeliveryTests(unittest.TestCase):
@@ -20,9 +26,9 @@ class DeliveryTests(unittest.TestCase):
         self.enterContext(patch.object(database, "DB_PATH", Path(temp) / "reset.db"))
         sdk = self.enterContext(patch("app.memory.Hindsight"))
         seeding_sdk = self.enterContext(patch("seed.Hindsight"))
-        auth = {"Authorization": "Bearer admin-test-token-123"}
+        auth = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
         with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "protected_demo", "SHIFTMEMORY_DEMO_MODE": "true",
-                                     "SHIFTMEMORY_STAFF_TOKEN": "staff-test-token-123", "SHIFTMEMORY_ADMIN_TOKEN": "admin-test-token-123"}), TestClient(app) as client:
+                                     "SHIFTMEMORY_STAFF_TOKEN": STAFF_TOKEN, "SHIFTMEMORY_ADMIN_TOKEN": ADMIN_TOKEN}), TestClient(app) as client:
             with closing(database.connect()) as conn, conn:
                 guest = conn.execute("SELECT id FROM guests WHERE name='Mr. Rao'").fetchone()[0]
                 conn.execute("INSERT INTO staff_notes(guest_id,text,staff_name) VALUES (?, 'local note', 'Test')", (guest,))
@@ -48,6 +54,30 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT bank_id FROM memory_seed").fetchone()[0], "retained-bank")
         sdk.assert_not_called()
         seeding_sdk.assert_not_called()
+
+    def test_reset_rolls_back_when_fixture_recreation_fails(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(database, "DB_PATH", Path(temp) / "reset-rollback.db"))
+        auth = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+        with patch.dict(os.environ, {"SHIFTMEMORY_ENV": "protected_demo", "SHIFTMEMORY_DEMO_MODE": "true",
+                                     "SHIFTMEMORY_STAFF_TOKEN": STAFF_TOKEN, "SHIFTMEMORY_ADMIN_TOKEN": ADMIN_TOKEN}), TestClient(app) as client:
+            with closing(database.connect()) as conn, conn:
+                complaint_id = conn.execute("INSERT INTO complaints(room,category,description) VALUES (304,'ac','retain me')").lastrowid
+                conn.execute("INSERT INTO outcomes(complaint_id,action,action_type,result) VALUES (?, 'Checked unit', 'repair', 'failed')", (complaint_id,))
+                conn.execute("INSERT INTO complaint_events(complaint_id,event_type,staff_name) VALUES (?, 'created', 'Test')", (complaint_id,))
+                task_id = conn.execute("INSERT INTO tasks(complaint_id,room,description) VALUES (?,304,'retain task')", (complaint_id,)).lastrowid
+                conn.execute("INSERT INTO task_events(task_id,event_type,staff_name) VALUES (?, 'created', 'Test')", (task_id,))
+                before = {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                          for table in ("complaints", "outcomes", "tasks", "complaint_events", "task_events")}
+            malformed_rooms = list(seed.ROOMS) + [(999, 9, "broken")]
+            with patch.object(seed, "ROOMS", malformed_rooms), self.assertRaises(sqlite3.ProgrammingError):
+                client.post("/reset", json={"confirm": True}, headers=auth)
+            with closing(database.connect()) as conn:
+                after = {table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                         for table in before}
+                self.assertEqual(after, before)
+                self.assertEqual(conn.execute("SELECT description FROM complaints WHERE id=?", (complaint_id,)).fetchone()[0], "retain me")
+                self.assertEqual(conn.execute("SELECT description FROM tasks WHERE id=?", (task_id,)).fetchone()[0], "retain task")
 
     def test_api_rate_limit_expires_and_returns_retry_after(self):
         limiter = RateLimit(limit=2)
