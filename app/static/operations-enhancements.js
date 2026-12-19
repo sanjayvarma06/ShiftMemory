@@ -25,6 +25,27 @@
     if (settings) settings.append(note);
   }
 
+  function showEvidenceModePreview() {
+    const answer = byId("answer");
+    const memoryToggle = byId("memoryOn");
+    if (!answer || !memoryToggle) return;
+    let banner = byId("evidenceMode");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "evidenceMode";
+      banner.className = "memory-mode";
+      banner.setAttribute("role", "status");
+      answer.before(banner);
+    }
+    if (memoryToggle.checked) {
+      banner.className = "memory-mode on";
+      banner.textContent = "MEMORY ON · HINDSIGHT WILL BE CHECKED";
+    } else {
+      banner.className = "memory-mode off";
+      banner.textContent = "MEMORY OFF · LOCAL SQLITE FACTS ONLY";
+    }
+  }
+
   async function loadCapabilities() {
     try {
       const response = await fetch("/demo-capabilities");
@@ -43,6 +64,7 @@
           !capabilities.groq_configured,
         );
       }
+      showEvidenceModePreview();
       const showcase = document.createElement("a");
       showcase.href = "/showcase";
       showcase.className = "public-link";
@@ -138,7 +160,9 @@
       const subtitle = byId("subtitle");
       if (title) title.textContent = "Evidence Lab";
       if (subtitle) subtitle.textContent = "Ask with current evidence, not unverified memory.";
+      showEvidenceModePreview();
     });
   }
+  byId("memoryOn")?.addEventListener("change", showEvidenceModePreview);
   loadCapabilities();
 })();
