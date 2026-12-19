@@ -29,6 +29,8 @@ The complaint lifecycle is **Draft → Open → In progress → Awaiting verific
 
 SQLite remains the source of operational facts. Hindsight is used for supporting experience evidence only. Memory OFF suppresses Hindsight retain/recall/reflect calls while preserving local complaint, guest, room, and briefing workflows. Failed retains are stored in a bounded local outbox and are retried only while their locally provenanced source remains current; stale or unprovenanced retries are suppressed. Do not retry against a production bank without an approved operational process.
 
+The **Knowledge** workspace keeps the original six quick questions and adds factual, SQLite-first choices for **Shift handover**, **Urgent work**, **Verify repairs**, **Guest promises**, **Room availability**, and an **Operations snapshot**. These options return current local records and deliberately do not use historical memory, so they remain available and safe when Memory is OFF. `GET /knowledge/options` provides the authenticated question, shift, category, and room-selection data for future clients.
+
 `database.initialise()` applies additive SQLite migrations automatically. Run the test suite with the project virtual environment; it uses temporary SQLite databases and mocked provider boundaries:
 
 ```powershell

@@ -24,6 +24,21 @@ ISSUES = {
     "cleaning": r"cleaning|towels|bedsheet",
     "noise": r"noise|loud",
 }
+QUESTION_OPTIONS = (
+    {"id": "pending", "label": "Pending tasks", "description": "Open complaints and tasks for the selected shift."},
+    {"id": "room", "label": "Room history", "description": "Previous complaints, repairs, and conflict warnings for one room."},
+    {"id": "guest", "label": "Guest preferences", "description": "Saved preferences, notes, and local complaint history for the selected guest."},
+    {"id": "repeat", "label": "Repeat faults", "description": "Faults that have returned or need extra attention."},
+    {"id": "recommend", "label": "Recommend a room", "description": "Available rooms ranked against the request and known faults."},
+    {"id": "why", "label": "Why this room?", "description": "The evidence behind a room recommendation."},
+    {"id": "handover", "label": "Shift handover", "description": "A concise handover of active work, repairs to verify, and repeat faults."},
+    {"id": "overdue", "label": "Urgent work", "description": "Only overdue and due-soon tasks and complaints."},
+    {"id": "verification", "label": "Verify repairs", "description": "Repairs waiting for a lasting-result check."},
+    {"id": "promises", "label": "Guest promises", "description": "Active guest commitments and their deadlines."},
+    {"id": "availability", "label": "Room availability", "description": "Current room availability, or a selected room's current condition."},
+    {"id": "snapshot", "label": "Operations snapshot", "description": "A factual count of active work, rooms, and repeat-fault warnings."},
+)
+LOCAL_ONLY = {"memory_status": "local_only", "memories": [], "historical_memories": []}
 
 class RoomRequest(BaseModel):
     text: str = Field(default="", max_length=600)
@@ -32,8 +47,11 @@ class RoomRequest(BaseModel):
     shift: Literal["Morning", "Evening", "Night"] | None = None
 
 class AskRequest(RoomRequest):
-    intent: Literal["pending", "room", "guest", "repeat", "recommend", "why"] | None = None
-    room: int | None = None
+    intent: Literal[
+        "pending", "room", "guest", "repeat", "recommend", "why",
+        "handover", "overdue", "verification", "promises", "availability", "snapshot",
+    ] | None = None
+    room: int | None = Field(default=None, gt=0)
 
 class NoteRequest(BaseModel):
     guest_id: int
@@ -64,6 +82,63 @@ def load_history(room=None, guest_id=None, category=None):
 
 def recorded_faults():
     return fault_states(*load_history())
+
+
+def local_result(memory_on: bool) -> dict:
+    """Mark responses that deliberately use authoritative SQLite facts only."""
+    return LOCAL_ONLY.copy() if memory_on else OFF.copy()
+
+
+def active_commitments(shift: str | None = None) -> list[dict]:
+    """Return still-active promises without treating historic text as current work."""
+    if shift is not None and shift not in SHIFTS:
+        raise HTTPException(422, "Unknown shift.")
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            """SELECT id,room,guest_id,category,description,promise,deadline,status,shift,assigned_to
+               FROM complaints
+               WHERE status IN ('open','in_progress','awaiting_verification')
+                 AND trim(COALESCE(promise,'')) <> ''
+                 AND (? IS NULL OR shift IS NULL OR shift=?)
+               ORDER BY deadline IS NULL, deadline, id DESC""",
+            (shift, shift),
+        )
+        return [dict(row) for row in rows]
+
+
+def availability_summary(room: int | None = None) -> dict:
+    """Expose current inventory facts only; callers may request a single room."""
+    with closing(connect()) as conn:
+        if room is not None:
+            row = conn.execute("SELECT * FROM rooms WHERE number=?", (room,)).fetchone()
+            if not row:
+                raise HTTPException(404, "Room not found")
+            return {"room_details": dict(row)}
+        rooms_by_status = [dict(row) for row in conn.execute(
+            "SELECT status,COUNT(*) AS count FROM rooms GROUP BY status ORDER BY status"
+        )]
+        rooms = [dict(row) for row in conn.execute(
+            "SELECT number,floor,room_type,view,noise,status,description FROM rooms ORDER BY number"
+        )]
+    return {"availability": rooms, "availability_counts": rooms_by_status}
+
+
+def operations_snapshot(shift: str | None = None) -> dict:
+    """Provide a deterministic current-state summary for a front desk handover."""
+    briefing = pending(shift)
+    commitments = active_commitments(shift)
+    faults = [state for state in recorded_faults() if state["warning"]]
+    availability = availability_summary()["availability_counts"]
+    counts = {
+        "overdue": len(briefing["overdue"]),
+        "due_soon": len(briefing["due_soon"]),
+        "open": len(briefing["open"]),
+        "awaiting_verification": len(briefing["awaiting_check"]),
+        "repeat_faults": len(faults),
+        "active_promises": len(commitments),
+    }
+    return {"briefing": briefing, "commitments": commitments, "faults": faults,
+            "availability_counts": availability, "counts": counts}
 
 
 def operational_recall(*args, **kwargs):
@@ -131,6 +206,23 @@ def add_note(item: NoteRequest, _: Principal = Depends(current_principal)):
 def rooms(_: Principal = Depends(current_principal)):
     with closing(connect()) as conn:
         return [dict(row) for row in conn.execute("SELECT * FROM rooms ORDER BY number")]
+
+
+@router.get("/knowledge/options")
+def knowledge_options(_: Principal = Depends(current_principal)) -> dict:
+    """Describe supported Ask questions and safe, current SQLite selection data.
+
+    This is intentionally authenticated: room availability and operational
+    question choices are for staff, not the public showcase.
+    """
+    inventory = availability_summary()
+    return {
+        "questions": list(QUESTION_OPTIONS),
+        "shifts": list(SHIFTS),
+        "categories": list(ISSUES),
+        "rooms": inventory["availability"],
+        "availability_counts": inventory["availability_counts"],
+    }
 
 
 @router.get("/memory-status/{receipt}")
@@ -250,7 +342,19 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
     pattern = any(word in text for word in ("recurr", "repeat", "pattern", "why"))
     intent = item.intent
     if intent is None:
-        if any(word in text for word in ("recommend", "suggest", "wheelchair", "quiet room")):
+        if any(word in text for word in ("handover", "hand over", "shift plan")):
+            intent = "handover"
+        elif any(word in text for word in ("overdue", "urgent", "due soon")):
+            intent = "overdue"
+        elif any(word in text for word in ("awaiting verification", "verify repair", "check repair")):
+            intent = "verification"
+        elif any(word in text for word in ("promise", "commitment", "promised")):
+            intent = "promises"
+        elif any(word in text for word in ("availability", "available rooms", "vacant rooms", "occupancy")):
+            intent = "availability"
+        elif any(word in text for word in ("snapshot", "overview", "summary")):
+            intent = "snapshot"
+        elif any(word in text for word in ("recommend", "suggest", "wheelchair", "quiet room")):
             intent = "recommend"
         elif room is not None:
             intent = "room"
@@ -260,6 +364,58 @@ def ask(item: AskRequest, _: Principal = Depends(current_principal)):
             intent = "repeat"
         elif item.guest_id is not None:
             intent = "guest"
+    # These expanded questions deliberately read only the authoritative SQLite
+    # operational data. They work with Memory OFF and do not let historical
+    # recall influence an urgent operational queue.
+    if intent in ("handover", "snapshot"):
+        result = operations_snapshot(item.shift)
+        counts = result["counts"]
+        prefix = "Shift handover" if intent == "handover" else "Operations snapshot"
+        return {
+            "answer": (f"{prefix}: {counts['overdue']} overdue, {counts['due_soon']} due soon, "
+                       f"{counts['awaiting_verification']} awaiting verification, "
+                       f"{counts['repeat_faults']} repeat-fault warnings, and "
+                       f"{counts['active_promises']} active guest promises."),
+            **result,
+            **local_result(item.memory_on),
+        }
+    if intent == "overdue":
+        briefing = pending(item.shift)
+        urgent = {"overdue": briefing["overdue"], "due_soon": briefing["due_soon"]}
+        return {
+            "answer": f"There are {len(urgent['overdue'])} overdue and {len(urgent['due_soon'])} due-soon items for this shift.",
+            "briefing": urgent,
+            **local_result(item.memory_on),
+        }
+    if intent == "verification":
+        awaiting = pending(item.shift)["awaiting_check"]
+        return {
+            "answer": (f"{len(awaiting)} repair item{' is' if len(awaiting) == 1 else 's are'} awaiting verification. "
+                       "Only a confirmed lasting repair can resolve a fault."),
+            "awaiting_verification": awaiting,
+            **local_result(item.memory_on),
+        }
+    if intent == "promises":
+        commitments = active_commitments(item.shift)
+        return {
+            "answer": f"{len(commitments)} active guest promise{' is' if len(commitments) == 1 else 's are'} recorded for this shift.",
+            "commitments": commitments,
+            **local_result(item.memory_on),
+        }
+    if intent == "availability":
+        if room is None:
+            result = availability_summary()
+            vacant = next((row["count"] for row in result["availability_counts"] if row["status"] == "vacant"), 0)
+            return {
+                "answer": f"There are {vacant} vacant rooms in the current inventory.",
+                **result,
+                **local_result(item.memory_on),
+            }
+        history = room_history(room, category, item.guest_id, memory_on=False)
+        history.update(availability_summary(room))
+        history.update(local_result(item.memory_on))
+        history["answer"] = f"Current room status: {history['room_details']['status']}. {history['answer']}"
+        return history
     if intent in ("recommend", "why"):
         result = recommend(item, _)
         return {"answer": "The evidence and reasons for each room are listed below.", **result}
