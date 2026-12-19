@@ -2,6 +2,19 @@
 
 ShiftMemory is a fictional hotel reception demo. Log a complaint, hand it over to the next shift, record a repair, and use earlier outcomes to decide what to try next.
 
+## Judge-facing demo flow
+
+The public entry at `/showcase` is a deliberately read-only **Shift Rescue** story. It explains the receptionist handover problem, shows the evidence-first decision model, and exposes no operational records. The established workspace remains available at `/` and `/operations`; it requires a staff or administrator bearer token before it can read or change hotel data.
+
+The public page uses `/demo-capabilities`, which returns only booleans. It never exposes tokens, database paths, bank IDs, model identifiers, guest data, or provider secrets. If Groq or Hindsight is not configured, the page and workspace say so plainly: Groq intake falls back to a correctable draft, and SQLite workflows continue with memory off.
+
+For the 90-second presentation script, proof checklist, and public submission copy, see [HACKATHON_SUBMISSION.md](HACKATHON_SUBMISSION.md). The intended demo story is:
+
+1. A reception colleague logs an urgent room issue; incomplete extraction remains a safe draft.
+2. The selected shift sees the promise, deadline, task owner, and repeat-fault warning.
+3. A repair is recorded and must be verified before it clears the fault.
+4. The complaint Evidence ledger proves that only current, locally-provenanced memory can support advice.
+
 ## Security and operations (current branch)
 
 This branch adds an authenticated operations workflow. It is still a fictional demo and must not be used with real guest data until the deployment, retention, and privacy controls have been independently reviewed.
@@ -57,7 +70,7 @@ Before upgrading an existing SQLite file, take a filesystem backup while the ser
 & .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-Open `http://127.0.0.1:8000/`. The health route at `/health` should return `{"status":"ok"}`. FastAPI lists the endpoints at `/docs`.
+Open `http://127.0.0.1:8000/showcase` for the public read-only showcase, then use `http://127.0.0.1:8000/` (or `/operations`) for the protected workspace. The health route at `/health` should return `{"status":"ok"}`. FastAPI lists the endpoints at `/docs`.
 
 ## Seed a fresh Hindsight bank
 
@@ -100,7 +113,7 @@ Room 203 should show unsuccessful router restarts. Room 207's lasting pipe repai
 & .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The automated suite uses temporary SQLite databases and controlled SDK boundaries. Test the live provider flow separately with fictional inputs in a new disposable bank. Use the [Render delivery guide](DEPLOY_RENDER.md) to verify the hosted build. The protected demo uses a single persistent-disk service and is intended for fictional data only.
+The automated suite uses temporary SQLite databases and controlled SDK boundaries. Test the live provider flow separately with fictional inputs in a new disposable bank. Use the [Render delivery guide](DEPLOY_RENDER.md) to verify the persistent-disk protected demo, or [DEPLOY_RENDER_FREE.md](DEPLOY_RENDER_FREE.md) for the explicit temporary Free-tier demo. The protected demo uses a single persistent-disk service and is intended for fictional data only.
 
 ## How we used Band
 

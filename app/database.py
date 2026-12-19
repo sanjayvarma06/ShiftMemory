@@ -2,10 +2,20 @@
 from __future__ import annotations
 import sqlite3
 import os
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
 DB_PATH = Path(os.environ.get("SHIFTMEMORY_DB_PATH", Path(__file__).resolve().parents[1] / "shiftmemory.db"))
+
+
+def database_is_temporary() -> bool:
+    """Identify an intentionally disposable database location without exposing it."""
+    try:
+        DB_PATH.resolve().relative_to(Path(tempfile.gettempdir()).resolve())
+        return True
+    except ValueError:
+        return False
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS guests(id INTEGER PRIMARY KEY, name TEXT UNIQUE, phone TEXT UNIQUE, preferences TEXT DEFAULT '', needs TEXT DEFAULT '', note TEXT DEFAULT '');

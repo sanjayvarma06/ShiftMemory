@@ -15,11 +15,11 @@ STATIC_DIR = APP_DIR / "static"
 app = FastAPI(title="ShiftMemory", version="0.1.0")
 
 from .briefing import group_briefing, parse_deadline
-from .database import connect
+from .database import connect, database_is_temporary
 from .schemas import (CancelInput, ComplaintDetails, ComplaintInput, ComplaintUpdate,
                       OutcomeInput, TaskInput, TaskUpdate, VerifyInput)
-from .llm import extract_complaint
-from .memory import retry_pending_memories, store_event
+from .llm import extract_complaint, groq_configured
+from .memory import current_complaint_evidence, memory_configured, retry_pending_memories, store_event
 from .intelligence import recorded_faults, room_history, router
 from .rate_limit import RateLimit
 from .complaints import event, timeline
@@ -220,6 +220,19 @@ def complaint_detail(complaint_id: int, _: Principal = Depends(current_principal
         row = conn.execute("SELECT * FROM complaints WHERE id=?", (complaint_id,)).fetchone()
         if not row: raise HTTPException(404, "Complaint not found")
         return {"complaint": dict(row), "timeline": timeline(conn, complaint_id)}
+
+
+@app.get("/complaint/{complaint_id}/evidence")
+def complaint_evidence(complaint_id: int, _: Principal = Depends(current_principal)) -> dict:
+    """Show only evidence that remains current in the local provenance ledger."""
+    with closing(connect()) as conn:
+        if not conn.execute("SELECT 1 FROM complaints WHERE id=?", (complaint_id,)).fetchone():
+            raise HTTPException(404, "Complaint not found")
+    return {
+        "complaint_id": complaint_id,
+        "memory_configured": memory_configured(),
+        **current_complaint_evidence(complaint_id),
+    }
 
 
 @app.put("/complaint/{complaint_id}")
@@ -430,7 +443,36 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/demo-capabilities")
+def demo_capabilities() -> dict[str, bool]:
+    """Return non-secret capability flags for the public demo shell."""
+    return {
+        "groq_configured": groq_configured(),
+        "memory_configured": memory_configured(),
+        "operations_require_authentication": True,
+        "demo_data_is_temporary": database_is_temporary(),
+    }
+
+
+@app.get("/showcase")
+def showcase() -> FileResponse:
+    """Serve the public, read-only Shift Rescue walkthrough."""
+    return FileResponse(STATIC_DIR / "showcase.html")
+
+
+@app.get("/operations")
+def operations() -> FileResponse:
+    """Serve the authenticated operational workspace without exposing its data."""
+    return FileResponse(STATIC_DIR / "index.html")
+
+
 @app.get("/")
 def home() -> FileResponse:
-    """Serve the Stage 1 hello page."""
+    """Preserve the original protected-workspace entry point."""
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/operations-enhancements.js")
+def operations_enhancements() -> FileResponse:
+    """Serve progressive UI improvements without opening protected API routes."""
+    return FileResponse(STATIC_DIR / "operations-enhancements.js", media_type="text/javascript")

@@ -15,6 +15,24 @@ from .database import connect
 from .privacy import redact_outbound
 
 EVENT_MARKER = re.compile(r"\[ShiftMemory event ([0-9a-f]{32})\]", re.I)
+MEMORY_DISABLED = object()
+
+
+class MemoryNotConfigured(RuntimeError):
+    """Raised internally when a deployment intentionally has no memory provider."""
+
+
+def memory_configured() -> bool:
+    """Return whether this process can safely contact an isolated Hindsight bank.
+
+    A missing configuration is an expected state for the public/free demo.  Callers
+    use this capability flag to keep Memory OFF, while ``retain`` also refuses to
+    construct an SDK client if a malformed request still asks for memory.
+    """
+    load_dotenv()
+    return all(os.getenv(name) for name in (
+        "HINDSIGHT_BASE_URL", "HINDSIGHT_API_KEY", "BANK_ID",
+    ))
 
 
 def provenance_fingerprint(*values) -> str:
@@ -25,6 +43,8 @@ def provenance_fingerprint(*values) -> str:
 
 def client_settings():
     load_dotenv()
+    if not memory_configured():
+        raise MemoryNotConfigured("Hindsight is not configured for this environment.")
     return Hindsight(base_url=os.environ["HINDSIGHT_BASE_URL"],
                      api_key=os.environ["HINDSIGHT_API_KEY"], timeout=25), os.environ["BANK_ID"]
 
@@ -47,7 +67,9 @@ def private_text(content: str, guest_name: str | None = None) -> str:
     return redact_outbound(content)
 
 
-def retain(content: str, receipt: str | None = None) -> str | None:
+def retain(content: str, receipt: str | None = None) -> str | None | object:
+    if not memory_configured():
+        return MEMORY_DISABLED
     try:
         sdk, bank = client_settings()
         options = {"tags": [f"shiftmemory-event-{receipt}"]} if receipt else {}
@@ -99,6 +121,12 @@ def store_event(content: str, guest_name: str | None = None, event_key: str | No
             conn.execute("INSERT INTO memory_outbox(event_key,content,guest_name,provenance,receipt,status,updated_at) VALUES (?,?,?,?,?,'sending',?)",
                          (receipt, safe_content, guest_name, provenance_json, receipt, datetime.now(timezone.utc).isoformat()))
     warning = retain(safe_content, receipt)
+    if warning is MEMORY_DISABLED:
+        message = "Hindsight is unavailable in this environment. The record is saved in SQLite only."
+        with closing(connect()) as conn, conn:
+            conn.execute("UPDATE memory_outbox SET status='suppressed',error=?,updated_at=? WHERE event_key=?",
+                         (message, datetime.now(timezone.utc).isoformat(), receipt))
+        return {"memory_message": message, "memory_receipt": None, "memory_status": "off"}
     with closing(connect()) as conn, conn:
         conn.execute("UPDATE memory_outbox SET status=?,error=?,attempts=attempts+1,updated_at=? WHERE event_key=?",
                      ("failed" if warning else "ready", warning, datetime.now(timezone.utc).isoformat(), receipt))
@@ -217,6 +245,37 @@ def _current_provenance(event_key: str) -> bool:
         return source_is_current(conn, provenance)
 
 
+def current_complaint_evidence(complaint_id: int) -> dict:
+    """Return the current local provenance ledger for a complaint.
+
+    This is deliberately not a cloud-history browser.  It exposes only ready
+    events whose local SQLite source still matches their recorded revision, so a
+    cancellation, amendment, supersession, missing provenance row, or correction
+    event cannot be mistaken for current operational evidence.
+    """
+    operational: list[dict] = []
+    suppressed = 0
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT event_key,content,provenance,status,updated_at FROM memory_outbox ORDER BY id",
+        )
+        for row in rows:
+            provenance = load_provenance(row["provenance"])
+            if not provenance or provenance.get("complaint_id") != complaint_id:
+                continue
+            if row["status"] == "ready" and source_is_current(conn, provenance):
+                summary = EVENT_MARKER.sub("", row["content"]).strip()
+                operational.append({
+                    "event_key": row["event_key"],
+                    "kind": provenance.get("kind"),
+                    "saved_at": row["updated_at"],
+                    "summary": summary,
+                })
+            else:
+                suppressed += 1
+    return {"operational": operational, "suppressed_count": suppressed}
+
+
 def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=None):
     """Return only current, locally-provenanced evidence for operational use.
 
@@ -230,6 +289,8 @@ def recall_evidence(query, *, rooms=(), guest_id=None, category=None, receipt=No
         with sdk as client:
             response = client.recall(bank_id=bank, query=private_text(query), include_chunks=True,
                                   budget="mid", max_tokens=1400, **options)
+    except MemoryNotConfigured:
+        return {"memories": [], "historical_memories": [], "memory_status": "off"}
     except Exception as error:
         return {"memories": [], "historical_memories": [], "memory_status": "failed",
                 "memory_error": f"Hindsight recall failed: {type(error).__name__}."}
@@ -269,5 +330,7 @@ def reflect_pattern(query, evidence):
         if not response.based_on:
             return {"reflection_notice": "Hindsight returned no supporting facts for a reflection."}
         return {"reflection": response.text}
+    except MemoryNotConfigured:
+        return {"reflection_notice": "Hindsight memory is unavailable in this environment."}
     except Exception as error:
         return {"reflection_error": f"Hindsight reflect failed: {type(error).__name__}."}

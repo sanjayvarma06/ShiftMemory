@@ -8,6 +8,12 @@ from .privacy import redact_outbound
 
 SYSTEM = """Extract hotel complaint JSON. Keys: room (integer or null), guest_name (string or null), category (ac,wifi,water,cleaning,noise,other or null), description, promise, deadline. Use ISO 8601 for explicit timestamps and preserve relative deadlines (e.g. 'in 2 hours'). Never invent missing facts."""
 
+
+def groq_configured() -> bool:
+    """Expose a non-secret capability flag for the UI and demo showcase."""
+    load_dotenv()
+    return bool(os.getenv("GROQ_API_KEY"))
+
 def extract_complaint(text: str) -> ComplaintExtract:
     load_dotenv()
     text = redact_outbound(text)
